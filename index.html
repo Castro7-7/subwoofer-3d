@@ -1331,6 +1331,9 @@
   var secura = 0.72;          // 0 = elástica/lenta, 1 = pancada bem seca
   var x = 0, v = 0;           // excursão principal e velocidade
   var tremorX = 0, tremorV = 0;
+  var sustainAmp = 0;         // envelope da tremida do grave continuo (0..1)
+  var tremorPhase = 0;        // fase continua da vibracao sustentada
+  var drivePhase = 0;         // fase do bombeamento do centro no grave continuo
   var renderX = 0;            // excursão desenhada (principal + tremor)
   var shakeAmp = 0;           // energia da tremida do conjunto (0..~1)
   var shakePhase = 0;
@@ -1367,13 +1370,13 @@
        balanço). Em 0 volta o movimento lento e elástico de antes. */
     var kBase = 430 + (100 - 430) * m;            // rigidez pela moleza
     var k = kBase * (0.5 + 2.1 * s);              // secura acelera a mola
-    var zeta = 0.34 + (0.06 - 0.34) * m + 0.42 * s;
-    if (zeta > 0.92) zeta = 0.92;                 // seco sem travar a volta
+    var zeta = 0.32 + (0.05 - 0.32) * m + 0.30 * s;
+    if (zeta > 0.85) zeta = 0.85;                 // seco sem travar a volta
     var c = 2 * zeta * Math.sqrt(k);
     var xMax = 0.17 + (0.48 - 0.17) * m;          // curso útil da excursão
     /* impulso proporcional à rigidez: a excursão se mantém parecida em
        qualquer secura, só muda a velocidade com que ela acontece */
-    var impulse = xMax * Math.sqrt(k) * (1.04 + 0.46 * s);
+    var impulse = xMax * Math.sqrt(k) * (1.22 + 0.50 * s);
     physParamsOut.k = k; physParamsOut.c = c;
     physParamsOut.impulse = impulse; physParamsOut.xMax = xMax;
     return physParamsOut;
@@ -1404,16 +1407,35 @@
        a energia amplificada; sem grave, tudo volta ao repouso */
     var drive = clamp01(driveLevel);
     var driveGate = clamp01(driveLevel * 3);
-    var tremorFreq = 11 + 4 * clamp01(bassBands.punch);   // Hz da tremida
+    /* envelope da tremida sustentada: sobe em ~60 ms quando o grave
+       segura e morre em ~200 ms quando ele solta — a vibracao segue a
+       energia do grave, nao liga/desliga seco */
+    var sustainTarget = Math.pow(drive, 1.25);
+    var sustainTau = sustainTarget > sustainAmp ? 0.06 : 0.20;
+    sustainAmp += (sustainTarget - sustainAmp) *
+      (1 - Math.exp(-dt / sustainTau));
+    if (sustainAmp < 0.003 && sustainTarget < 0.003) sustainAmp = 0;
+    /* 12,5-16 Hz: rapido o bastante pra virar massa vibrando, longe
+       de multiplos de 60/90 fps pra nao aliasar/piscar */
+    var tremorFreq = 12.5 + 3.5 * clamp01(bassBands.punch);
+    var driveFreq = 6 + 3 * clamp01(bassBands.punch);
     for (var i = 0; i < subSteps; i++) {
       var tNow = bassClock + i * h;
+      drivePhase += h * Math.PI * 2 * driveFreq;
       var centre = p.xMax * drive *
-        (0.40 + 0.16 * Math.sin(tNow * Math.PI * 2 * 7.5));
+        (0.48 + 0.24 * Math.sin(drivePhase));
       /* suspensão progressiva + amortecimento dependente da velocidade */
       var ratio = Math.min(1.25, Math.abs(x) / p.xMax);
-      var kEff = p.k * (1 + 2.4 * Math.pow(ratio, 4));
-      var cEff = p.c * (1 + 0.65 * clamp01(Math.abs(v) / (p.impulse * 1.2)));
-      var a = -kEff * x - cEff * v + driveGate * p.k * centre;
+      /* progressiva de verdade: macia no meio do curso, endurece
+         forte perto do fim (aranha + borda esticando); pra dentro
+         e ~18% mais dura, como num sub real */
+      var kEff = p.k * (1 + 0.9 * ratio * ratio +
+        2.2 * Math.pow(ratio, 4)) * (x < 0 ? 1.18 : 1);
+      var cEff = p.c * (1 + 0.45 * clamp01(Math.abs(v) / (p.impulse * 1.2)));
+      /* atrito seco pequeno da suspensao: mata micro-balanco no fim
+         do retorno sem travar a excursao */
+      var friction = 5.0 * Math.tanh(v / 0.09);
+      var a = -kEff * x - cEff * v - friction + driveGate * p.k * centre;
       /* limite mecânico suave: parede de mola amortecida além do curso,
          mais curta pra dentro (o cone não afunda tanto quanto sai) */
       if (x > p.xMax) a += -p.k * 14 * (x - p.xMax) - p.c * 2.2 * v;
@@ -1428,16 +1450,29 @@
       /* tremida rápida: mola dura e pouco amortecida, alimentada pelo
          grave sustentado (ruído determinístico) e pelas pancadas */
       var tK = Math.pow(Math.PI * 2 * tremorFreq, 2);
-      var tC = 2 * 0.16 * Math.sqrt(tK);
+      var tC = 2 * 0.22 * Math.sqrt(tK);
+      tremorPhase += h * Math.PI * 2 * tremorFreq;
+      /* excitacao coerente na frequencia da tremida: a vibracao
+         CONSTROI amplitude proporcional ao grave sustentado (como
+         no video de referencia, o conjunto vira massa vibrando),
+         com um pouco de ruido pra nao parecer senoide de laboratorio
+         e 2o harmonico fraco do cone flexionando */
       var noise = Math.sin(tNow * 61.3) * 0.55 +
                   Math.sin(tNow * 97.7 + 1.7) * 0.45;
-      var tA = -tK * tremorX - tC * tremorV +
-               drive * drive * 520 * noise * (0.35 + 0.65 * bassAmp);
+      var excite = sustainAmp * (0.35 + 0.65 * bassAmp) *
+        (150 * Math.sin(tremorPhase) +
+         42 * Math.sin(tremorPhase * 2 + 0.8) + 95 * noise);
+      /* limite suave da tremida: mola extra progressiva em vez de
+         corte seco (corte seco matava a velocidade e tremia feio) */
+      var softCap = p.xMax * 0.16;
+      var over = Math.abs(tremorX) - softCap;
+      var limitA = over > 0 ? -Math.sign(tremorX) * tK * 2.6 * over : 0;
+      var tA = -tK * tremorX - tC * tremorV + excite + limitA;
       tremorV += tA * h;
       tremorX += tremorV * h;
     }
     /* tremor nunca passa de uma fração do curso */
-    var tremorCap = p.xMax * 0.20;
+    var tremorCap = p.xMax * 0.26;   // trava de seguranca, longe do uso normal
     if (tremorX > tremorCap) { tremorX = tremorCap; if (tremorV > 0) tremorV = 0; }
     if (tremorX < -tremorCap) { tremorX = -tremorCap; if (tremorV < 0) tremorV = 0; }
     renderX = x + tremorX;
@@ -1449,7 +1484,7 @@
 
     if (Math.abs(x) < 0.0004 && Math.abs(v) < 0.004 &&
         Math.abs(tremorX) < 0.0004 && driveLevel < 0.01) {
-      x = 0; v = 0; tremorX = 0; tremorV = 0; renderX = 0;
+      x = 0; v = 0; tremorX = 0; tremorV = 0; renderX = 0; sustainAmp = 0;
     }
 
     /* tremida proporcional à velocidade do cone (e um pouco ao grave
@@ -1523,10 +1558,10 @@
         m.lookAt(0, 0, 0);
         envScene.add(m);
       }
-      softbox(15, 3.2, 0xfff3e0, 5.2, 0, 10, 2);     // faixa principal em cima
+      softbox(15, 3.2, 0xf2f5f9, 5.2, 0, 10, 2);     // faixa principal em cima
       softbox(2.6, 11, 0xdfe9f5, 1.9, -11, 3, -2);  // lateral fria discreta
-      softbox(3.2, 8, 0xffe4c4, 1.35, 11, 2, 3);    // lateral quente
-      softbox(12, 2.2, 0xf5f0e8, 0.55, 0, -3, 12);  // preenchimento frontal baixo
+      softbox(3.2, 8, 0xe6ebf2, 1.35, 11, 2, 3);    // lateral quente
+      softbox(12, 2.2, 0xeef1f5, 0.55, 0, -3, 12);  // preenchimento frontal baixo
       softbox(11, 2.4, 0xe8eef8, 2.6, 0, 5, -12);   // recorte atrás
       var pmrem = new THREE.PMREMGenerator(renderer);
       scene.environment = pmrem.fromScene(envScene, 0.06).texture;
@@ -1540,7 +1575,7 @@
 
   var hemi = new THREE.HemisphereLight(0xd8dce2, 0x14151a, 0.62);
   scene.add(hemi);
-  var key = new THREE.DirectionalLight(0xfff1dd, 2.7);
+  var key = new THREE.DirectionalLight(0xf4f6f9, 2.7);
   key.position.set(2.5, 7, 5);
   key.castShadow = true;
   key.shadow.mapSize.set(512, 512);
@@ -1553,7 +1588,7 @@
   var rim = new THREE.DirectionalLight(0xa9c1e6, 0.95);
   rim.position.set(-4.5, 2.5, -3.5);
   scene.add(rim);
-  var fill = new THREE.DirectionalLight(0xffe9d6, 0.72);
+  var fill = new THREE.DirectionalLight(0xdfe7f0, 0.72);
   fill.position.set(-3, 1.5, 5);
   scene.add(fill);
 
@@ -1766,17 +1801,17 @@
   }
 
   var rubberTex = surfaceTextures({ seed: 101, base: 208, vary: 66, speckle: 38,
-    pores: 34, tint: [1.03, 1.0, 0.97], rough: 224, roughVary: 34, rx: 16, ry: 3,
+    pores: 34, tint: [0.97, 1.0, 1.06], rough: 224, roughVary: 34, rx: 16, ry: 3,
     bands: [[0.24, 0.05, -16], [0.76, 0.05, -12]] });
   var coneTex = surfaceTextures({ seed: 202, base: 212, vary: 58, speckle: 34,
-    fibers: 52, pores: 18, tint: [1.05, 1.01, 0.94],
+    fibers: 52, pores: 18, tint: [0.96, 1.0, 1.07],
     rough: 178, roughVary: 58, rx: 20, ry: 4 });
   var foamTex = surfaceTextures({ seed: 303, base: 196, vary: 76, speckle: 60,
-    pores: 46, tint: [1.02, 1.0, 0.98], rough: 244, roughVary: 18, rx: 18, ry: 2 });
+    pores: 46, tint: [0.98, 1.0, 1.04], rough: 244, roughVary: 18, rx: 18, ry: 2 });
   var coatTex = surfaceTextures({ seed: 404, base: 214, vary: 46, speckle: 26,
     pores: 16, tint: [1.01, 1.0, 0.99], rough: 140, roughVary: 52, rx: 10, ry: 2 });
   var ferriteTex = surfaceTextures({ seed: 505, base: 200, vary: 72, speckle: 54,
-    pores: 42, tint: [1.07, 1.0, 0.9], rough: 196, roughVary: 48, rx: 12, ry: 2 });
+    pores: 42, tint: [0.99, 1.0, 1.04], rough: 196, roughVary: 48, rx: 12, ry: 2 });
   var zincTex = surfaceTextures({ seed: 606, base: 220, vary: 40, speckle: 18,
     streaks: 36, tint: [0.99, 1.0, 1.03], rough: 98, roughVary: 48, rx: 8, ry: 1 });
   var spiderTex = surfaceTextures({ seed: 707, base: 208, vary: 54, speckle: 28,
@@ -1795,14 +1830,14 @@
   var MAT = {
     /* borda de borracha: fosca, microtextura, reflexo suave (sem
        brilho de plástico) */
-    rubber:  new THREE.MeshStandardMaterial({ color: 0x333336, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.55 }),
+    rubber:  new THREE.MeshStandardMaterial({ color: 0x3a3d42, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.55 }),
     /* cone de papel prensado/polipropileno: fibra visível, acetinado */
-    cone:    new THREE.MeshStandardMaterial({ color: 0x454037, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.62 }),
-    gasket:  new THREE.MeshStandardMaterial({ color: 0x2b2b2d, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.38 }),
+    cone:    new THREE.MeshStandardMaterial({ color: 0x40434a, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.62 }),
+    gasket:  new THREE.MeshStandardMaterial({ color: 0x32353b, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.38 }),
     /* cesta de aço com pintura eletrostática fosca */
     basket:  new THREE.MeshStandardMaterial({ color: 0x3d3d40, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.14, envMapIntensity: 0.55 }),
     /* ímã de ferrite: anel escuro fosco, levemente quente, granulado */
-    magnet:  new THREE.MeshStandardMaterial({ color: 0x38322c, map: ferriteTex.map, roughnessMap: ferriteTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: ferriteTex.bump, bumpScale: 0.28, envMapIntensity: 0.26 }),
+    magnet:  new THREE.MeshStandardMaterial({ color: 0x36393f, map: ferriteTex.map, roughnessMap: ferriteTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: ferriteTex.bump, bumpScale: 0.28, envMapIntensity: 0.26 }),
     /* placas polares de aço zincado escovado */
     zinc:    new THREE.MeshStandardMaterial({ color: 0x878e97, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 1.5, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.08, envMapIntensity: 0.8 }),
     steel:   new THREE.MeshStandardMaterial({ color: 0xb9bdc4, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.85, metalness: 1.0, bumpMap: zincTex.bump, bumpScale: 0.05, envMapIntensity: 1.0 }),
@@ -2352,11 +2387,11 @@
      cilíndrico de lateral prateada e terminais metálicos embaixo.
      Só cone + borda pulsam; aro, cesta e ímã ficam fixos. */
   var smoothConeMat = new THREE.MeshStandardMaterial({
-    color: 0x23221f, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.12, envMapIntensity: 0.38 });
+    color: 0x2e3138, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.12, envMapIntensity: 0.38 });
   var rimBlackMat = new THREE.MeshStandardMaterial({
-    color: 0x1e1e20, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 0.55 });
+    color: 0x22242a, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 0.55 });
   var basketBlackMat = new THREE.MeshStandardMaterial({
-    color: 0x272729, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.12, envMapIntensity: 0.55 });
+    color: 0x2b2e34, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.12, envMapIntensity: 0.55 });
 
   function buildPreto() {
     var root = new THREE.Group();
@@ -6359,6 +6394,7 @@
     get bassBands() { return bassBands; },
     get renderX() { return renderX; },
     get tremor() { return tremorX; },
+    get sustainAmp() { return sustainAmp; },
     get shake() { return shakeAmp; },
     get blurAmount() { return blurAmount; },
     get blurSetting() { return blurSetting; },
