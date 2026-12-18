@@ -1494,13 +1494,7 @@
     e.preventDefault();
   });
   renderer.domElement.addEventListener("webglcontextrestored", function () {
-    if (typeof blurTargets !== "undefined" && blurTargets) {
-      blurTargets.scene.dispose();
-      blurTargets.acc[0].dispose();
-      blurTargets.acc[1].dispose();
-      blurTargets = null;
-      blurWarm = false;
-    }
+    if (typeof disposeGhostTarget === "function") disposeGhostTarget();
     renderer.shadowMap.needsUpdate = true;
     lastRenderedX = null;
     if (typeof resize === "function") resize(true);
@@ -1576,8 +1570,9 @@
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -1.92;
   ground.receiveShadow = true;
-  /* chão fora da camada fixa: a sombra acompanha o cone e já vem
-     no borrão; redesenhar dobraria a opacidade dela */
+  /* chão na camada fixa só como oclusor de profundidade do
+     fantasma (sem cor): a sombra em si vem do quadro direto */
+  ground.layers.enable(1);
   scene.add(ground);
   camera.layers.enable(1);
   camera.layers.enable(2);
@@ -3154,13 +3149,7 @@
     if (!w || !h) return;
     if (!force && w === lastResizeW && h === lastResizeH) return;
     lastResizeW = w; lastResizeH = h;
-    if (typeof blurTargets !== "undefined" && blurTargets) {
-      blurTargets.scene.dispose();
-      blurTargets.acc[0].dispose();
-      blurTargets.acc[1].dispose();
-      blurTargets = null;
-      blurWarm = false;
-    }
+    if (typeof disposeGhostTarget === "function") disposeGhostTarget();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     var prBefore = lastPixelRatio;
@@ -3170,9 +3159,9 @@
     /* pre-aquece os alvos de desfoque fora do caminho critico:
        alocar no primeiro grave era hitch certo */
     if (typeof blurSetting !== "undefined" && blurSetting > 0 &&
-        typeof ensureBlurTargets === "function") {
+        typeof ensureGhostTarget === "function") {
       setTimeout(function () {
-        try { ensureBlurTargets(); } catch (e) {}
+        try { ensureGhostTarget(); } catch (e) {}
       }, 60);
     }
     placeCamera();
@@ -5657,7 +5646,7 @@
        recomeçar: alocação de GPU no meio da gravação é um dos
        congelamentos que o usuário via */
     if (blurSetting > 0) {
-      try { ensureBlurTargets(); } catch (e) { /* segue sem aquecer */ }
+      try { ensureGhostTarget(); } catch (e) { /* segue sem aquecer */ }
     }
     recStartedAt = performance.now();
     /* zoom-in suave e curto: começa no enquadramento exato da foto
@@ -5694,7 +5683,7 @@
       resetBassStats();
       if (analyser) { try { readBassBands(); } catch (e) {} }
       if (blurSetting > 0) {
-        try { ensureBlurTargets(); } catch (e) {}
+        try { ensureGhostTarget(); } catch (e) {}
       }
       lastRenderedX = null;
       if (cleanPlayTimer) clearTimeout(cleanPlayTimer);
@@ -5892,7 +5881,7 @@
       recSavedCam = null;
     }
     resize(true);                       // força: o tamanho útil não mudou
-    blurWarm = false;
+    if (typeof ghostHistory !== "undefined") ghostHistory.length = 0;
     lastRenderedX = null;
   }
   function disconnectRecAudio() {
@@ -6460,90 +6449,73 @@
 
 
   /* ================= desfoque de movimento =================
-     Acumulação temporal: cada quadro mistura um resto do anterior, com
-     decaimento proporcional à velocidade do cone (blurAmount). Pancada
-     forte = exposição longa = o rolo vira aquela rosca borrada do vídeo;
-     parado/fraco = decaimento zero e render direto, nítido, sem custo.
-     Só roda enquanto há movimento rápido; resolução e MSAA se adaptam. */
-  var blurTargets = null;      // { scene, acc: [a, b], prev, w, h }
-  var blurWarm = false;
-  var blurQuadScene = null, blurQuadCam = null;
-  var depthOnlyMat = null;   // profundidade da parte móvel (desfoque seletivo)
-  var lastBlurCamPos = null;
-  var blurBlendMat = null, blurCopyMat = null;
-  var blurSizeV = null;
-  function ensureBlurTargets() {
-    if (!blurSizeV) blurSizeV = new THREE.Vector2();
-    var size = renderer.getDrawingBufferSize(blurSizeV);
-    /* desfoque em resolução cheia, gravando ou não: nada de escala
-       reduzida pixelando o sub quando o grave entra */
+     Sem acumulação temporal. A versão anterior misturava o quadro
+     atual com um histórico acumulado sobre fundo preto: em grave
+     forte o quadro atual entrava com peso baixo e o cone virava um
+     fantasma escuro — o "piscando preto" no aparelho, que nenhum
+     ajuste de decaimento resolveu de forma confiável.
+
+     Agora a estrutura é outra e não tem como escurecer:
+     1) o quadro atual é renderizado DIRETO na tela, opaco, no mesmo
+        tom do parado — sempre, em todo quadro;
+     2) por cima entram só cópias fantasmas translúcidas da parte
+        móvel (cone/calota/borda/nome) nas posições de ~18 ms e
+        ~36 ms atrás, com alfa máximo baixo. Fantasma sobre quadro
+        opaco só pode somar o rastro/tremida; nunca apaga o atual
+        nem apresenta alvo limpo/preto por um quadro (o alvo do
+        fantasma nunca vai direto pra tela, só composto com alfa).
+     A estrutura fixa (cesta/ímã/cobre/cordoalhas) entra no alvo do
+     fantasma só como profundidade, para o fantasma não vazar por
+     cima dela; na tela ela vem nítida do quadro direto. */
+  var ghostTarget = null;      // alvo transparente só da parte móvel
+  var ghostQuadScene = null, ghostQuadCam = null, ghostMat = null;
+  var depthOnlyMat = null;
+  var ghostHistory = [];       // { x, t } posições recentes do cone
+  var ghostSizeV = null;
+  function disposeGhostTarget() {
+    if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
+    ghostHistory.length = 0;
+  }
+  function ensureGhostTarget() {
+    if (!ghostSizeV) ghostSizeV = new THREE.Vector2();
+    var size = renderer.getDrawingBufferSize(ghostSizeV);
     var scale = subCount > 10 ? 0.45 : subCount > 4 ? 0.58 : 0.72;
     var w = Math.max(2, Math.round(size.x * scale));
     var h = Math.max(2, Math.round(size.y * scale));
-    /* sem MSAA no alvo do desfoque: a borda em movimento já está
-       borrada; o render nítido segue com o antialias do canvas */
-    var samples = 0;
-    if (blurTargets && blurTargets.w === w && blurTargets.h === h &&
-        blurTargets.samples === samples) return;
-    if (blurTargets) {
-      blurTargets.scene.dispose();
-      blurTargets.acc[0].dispose();
-      blurTargets.acc[1].dispose();
-    }
+    if (ghostTarget && ghostTarget.width === w &&
+        ghostTarget.height === h) return true;
+    if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
     var halfFloat = false;
     try {
       halfFloat = !!(renderer.capabilities.isWebGL2 &&
         renderer.extensions.has("EXT_color_buffer_float"));
     } catch (e) { halfFloat = false; }
-    function makeTarget(withDepth) {
-      return new THREE.WebGLRenderTarget(w, h, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        format: THREE.RGBAFormat,
-        type: halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
-        depthBuffer: withDepth,
-        stencilBuffer: false,
-        samples: withDepth ? samples : 0
-      });
-    }
-    blurTargets = {
-      scene: makeTarget(true),
-      acc: [makeTarget(false), makeTarget(false)],
-      prev: 0, w: w, h: h, samples: samples
-    };
-    blurWarm = false;
-    if (!blurQuadScene) {
-      blurQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      blurQuadScene = new THREE.Scene();
-      var quadGeo = new THREE.PlaneGeometry(2, 2);
-      var vert = "varying vec2 vUv; void main() { vUv = uv;" +
-        " gl_Position = vec4(position.xy, 0.0, 1.0); }";
-      blurBlendMat = new THREE.ShaderMaterial({
+    ghostTarget = new THREE.WebGLRenderTarget(w, h, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+      samples: 0
+    });
+    if (!ghostQuadScene) {
+      ghostQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      ghostQuadScene = new THREE.Scene();
+      /* compõe o fantasma com a MESMA curva do render direto
+         (ACES + sRGB) e alfa baixo: é um rastro sobre o quadro
+         atual, nunca um substituto dele */
+      ghostMat = new THREE.ShaderMaterial({
         uniforms: {
-          tCurrent: { value: null }, tPrev: { value: null },
-          uDecay: { value: 0 }
+          tDiffuse: { value: null }, uOpacity: { value: 0 },
+          uExposure: { value: 1.06 }
         },
-        vertexShader: vert,
+        vertexShader:
+          "varying vec2 vUv; void main() { vUv = uv;" +
+          " gl_Position = vec4(position.xy, 0.0, 1.0); }",
         fragmentShader:
-          "uniform sampler2D tCurrent; uniform sampler2D tPrev;" +
-          " uniform float uDecay; varying vec2 vUv;" +
-          " void main() {" +
-          "   vec4 cur = texture2D(tCurrent, vUv);" +
-          "   vec4 prev = texture2D(tPrev, vUv);" +
-          "   gl_FragColor = mix(prev, cur, 1.0 - uDecay);" +
-          " }",
-        depthTest: false, depthWrite: false
-      });
-      /* Saída do desfoque com a MESMA curva do render direto (ACES do
-         three.js, matrizes e exposição/0.6, + sRGB): pixel parado sai
-         idêntico ao pausado. A aproximação anterior levantava os pretos
-         e o sub parecia acender quando o grave entrava. */
-      blurCopyMat = new THREE.ShaderMaterial({
-        uniforms: { tDiffuse: { value: null }, uExposure: { value: 1.06 } },
-        vertexShader: vert,
-        fragmentShader:
-          "uniform sampler2D tDiffuse; uniform float uExposure;" +
-          " varying vec2 vUv;" +
+          "uniform sampler2D tDiffuse; uniform float uOpacity;" +
+          " uniform float uExposure; varying vec2 vUv;" +
           " vec3 rrtOdtFit(vec3 v) {" +
           "   vec3 a = v * (v + 0.0245786) - 0.000090537;" +
           "   vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;" +
@@ -6567,106 +6539,111 @@
           "   vec3(lessThanEqual(c, vec3(0.0031308)))); }" +
           " void main() {" +
           "   vec4 tex = texture2D(tDiffuse, vUv);" +
-          "   vec3 col = tex.a > 0.001 ? tex.rgb / max(tex.a, 0.001) : tex.rgb;" +
-          "   col = toSrgb(aces(col));" +
-          "   gl_FragColor = vec4(col, tex.a);" +
+          "   if (tex.a < 0.004) discard;" +
+          "   vec3 col = tex.rgb / tex.a;" +
+          "   gl_FragColor = vec4(toSrgb(aces(col))," +
+          "     tex.a * uOpacity);" +
           " }",
-        depthTest: false, depthWrite: false, transparent: true
+        depthTest: false, depthWrite: false, transparent: true,
+        /* aditivo de propósito: o fantasma só SOMA luz ao quadro
+           atual, nunca subtrai — nem onde ele é escuro. É a
+           garantia estrutural contra o piscar preto. */
+        blending: THREE.AdditiveBlending
       });
-      var quad = new THREE.Mesh(quadGeo, blurBlendMat);
+      var quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), ghostMat);
       quad.frustumCulled = false;
-      quad.name = "blurQuad";
-      blurQuadScene.add(quad);
+      quad.name = "ghostQuad";
+      ghostQuadScene.add(quad);
+    }
+    return true;
+  }
+  function restoreCameraLayers() {
+    camera.layers.set(0);
+    camera.layers.enable(1);
+    camera.layers.enable(2);
+    camera.layers.enable(3);
+  }
+  function setMovingY(y) {
+    for (var i = 0; i < subs.length; i++) {
+      if (subs[i].moving) subs[i].moving.position.y = y;
     }
   }
-  function renderFrame(dt) {
-    if (blurAmount <= 0.01 || blurSetting === 0) {
-      blurWarm = false;
-      renderer.setRenderTarget(null);
-      renderer.render(scene, camera);
-      return;
-    }
-    ensureBlurTargets();
-    var bt = blurTargets;
-    var quad = blurQuadScene.getObjectByName("blurQuad");
-    /* cena em linear no alvo próprio. O nome entra na acumulação com
-       opacidade reduzida e proporcional ao desfoque: o rastro curto
-       dele vira a tremida do grave (efeito que o usuário aprovou),
-       sem virar duplicado feio — e no fim ele é redesenhado nítido
-       e opaco na posição atual, por cima do próprio fantasma. */
-    nameMaterial.opacity = 0.65 * clamp01(blurAmount * 1.15);
-    renderer.setRenderTarget(bt.scene);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, true);
-    renderer.render(scene, camera);
-    nameMaterial.opacity = 1;
-    /* mistura com o quadro acumulado anterior */
-    /* decaimento CURTO de propósito: com tau longo o quadro atual
-       entrava com ~10-17% de peso e o cone virava um fantasma escuro
-       sobre o fundo preto (sub "preto" no grave, nome duplicado).
-       Tau ~40 ms no máximo mantém o borrão de movimento com o quadro
-       atual dominando (~1/3+), então o tom do sub no grave é o mesmo
-       do parado — nem preto, nem aceso. */
-    var decay = blurWarm
-      ? Math.min(0.68, Math.exp(-dt / (0.006 + 0.034 * blurAmount)))
-      : 0;
-    if (dragging) decay *= 0.3;   // girando a câmera, sem rastro da cena
-    if (lastBlurCamPos) {
-      var camMoved = camera.position.distanceToSquared(lastBlurCamPos);
-      if (camMoved > 0.000004) decay *= 0.35;
-    }
-    if (!lastBlurCamPos) lastBlurCamPos = new THREE.Vector3();
-    lastBlurCamPos.copy(camera.position);
-    var next = 1 - bt.prev;
-    blurBlendMat.uniforms.tCurrent.value = bt.scene.texture;
-    blurBlendMat.uniforms.tPrev.value = bt.acc[bt.prev].texture;
-    blurBlendMat.uniforms.uDecay.value = decay;
-    quad.material = blurBlendMat;
-    renderer.setRenderTarget(bt.acc[next]);
-    renderer.clear(true, true, true);
-    renderer.render(blurQuadScene, blurQuadCam);
-    /* acumulado -> tela, com a mesma curva do render direto */
-    blurCopyMat.uniforms.tDiffuse.value = bt.acc[next].texture;
-    quad.material = blurCopyMat;
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, true);
-    renderer.render(blurQuadScene, blurQuadCam);
-    bt.prev = next;
-    blurWarm = true;
-    /* desfoque seletivo: a estrutura fixa (cesta/ímã/bobina de
-       cobre/cordoalhas) não borra com o grave. Redesenha só ela,
-       nítida e em resolução cheia, por cima do acumulado. A
-       profundidade da parte móvel entra antes (só depth, sem
-       cor) p/ a parte fixa atrás do cone não vazar por cima dele. */
+  function renderGhost(xPos, opacity) {
+    if (opacity <= 0.004) return;
+    ensureGhostTarget();
     if (!depthOnlyMat) {
-      /* DoubleSide é obrigatório aqui: a superfície visível do cone
-         (lathe) é a face de trás — é por isso que o material do cone
-         é DoubleSide. Com o FrontSide padrão, este passe descartava
-         o cone, não escrevia a profundidade dele e a estrutura fixa
-         (aranha/cobre/ímã) era redesenhada POR CIMA do cone borrado,
-         deixando o cone transparente no grave forte. */
+      /* DoubleSide: a superfície visível do cone (lathe) é a face
+         de trás; com FrontSide o passe de profundidade descartaria
+         peças e o fantasma vazaria por cima da estrutura fixa */
       depthOnlyMat = new THREE.MeshBasicMaterial({
         colorWrite: false, side: THREE.DoubleSide,
         depthTest: true, depthWrite: true
       });
     }
-    renderer.autoClear = false;
-    renderer.clearDepth();
-    camera.layers.set(2);
-    scene.overrideMaterial = depthOnlyMat;
-    renderer.render(scene, camera);
-    scene.overrideMaterial = null;
-    camera.layers.set(1);
-    renderer.render(scene, camera);
-    /* nome nítido e opaco na posição atual, sobre a tremida curta */
-    camera.layers.set(3);
-    renderer.render(scene, camera);
-    camera.layers.set(0);
-    camera.layers.enable(1);
-    camera.layers.enable(2);
-    camera.layers.enable(3);
+    try {
+      /* alvo transparente: estrutura fixa só como profundidade,
+         depois a parte móvel na posição antiga */
+      renderer.setRenderTarget(ghostTarget);
+      renderer.setClearColor(0x000000, 0);
+      renderer.autoClear = true;
+      camera.layers.set(1);
+      scene.overrideMaterial = depthOnlyMat;
+      renderer.render(scene, camera);
+      scene.overrideMaterial = null;
+      renderer.autoClear = false;
+      setMovingY(xPos);
+      camera.layers.set(2);
+      camera.layers.enable(3);
+      renderer.render(scene, camera);
+      setMovingY(renderX);
+      /* compõe sobre o quadro atual já na tela, com alfa baixo */
+      ghostMat.uniforms.tDiffuse.value = ghostTarget.texture;
+      ghostMat.uniforms.uOpacity.value = opacity;
+      renderer.setRenderTarget(null);
+      renderer.render(ghostQuadScene, ghostQuadCam);
+    } finally {
+      /* qualquer falha no fantasma deixa o quadro direto intacto */
+      scene.overrideMaterial = null;
+      setMovingY(renderX);
+      restoreCameraLayers();
+      renderer.setRenderTarget(null);
+      renderer.autoClear = true;
+    }
+  }
+  function ghostXAt(now, agoMs) {
+    var target = now - agoMs;
+    var best = null;
+    for (var i = ghostHistory.length - 1; i >= 0; i--) {
+      if (ghostHistory[i].t <= target) { best = ghostHistory[i]; break; }
+    }
+    if (best) return best.x;
+    /* sem histórico (1º quadro): estima pela velocidade atual */
+    var vel = v + tremorV * 0.6;
+    var off = Math.max(-0.16, Math.min(0.16, vel * agoMs / 1000));
+    return renderX - off;
+  }
+  function renderFrame(dt) {
+    /* 1) quadro atual direto na tela, opaco, sempre */
+    restoreCameraLayers();
+    renderer.setRenderTarget(null);
     renderer.autoClear = true;
+    nameMaterial.opacity = 1;
+    renderer.render(scene, camera);
+    var now = performance.now();
+    ghostHistory.push({ x: renderX, t: now });
+    while (ghostHistory.length > 2 &&
+           now - ghostHistory[0].t > 90) ghostHistory.shift();
+    if (blurAmount <= 0.01 || blurSetting === 0) return;
+    /* 2) rastro curto da parte móvel por cima, em blending
+       aditivo: só soma, nunca escurece o quadro atual.
+       O nome vai junto no fantasma e nítido no quadro atual:
+       a tremidinha proporcional ao grave que o usuário aprovou. */
+    var strength = clamp01(blurAmount);
+    if (dragging) strength *= 0.35;
+    try {
+      renderGhost(ghostXAt(now, 36), 0.12 * strength);
+      renderGhost(ghostXAt(now, 18), 0.22 * strength);
+    } catch (e) { /* fantasma é enfeite: o quadro direto já está na tela */ }
   }
 
   /* ================= loop ================= */
