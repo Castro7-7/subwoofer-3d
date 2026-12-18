@@ -1483,7 +1483,7 @@
   renderer.shadowMap.needsUpdate = true;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  renderer.toneMappingExposure = 1.06;
   renderer.setClearColor(0x000000, 0);
   container.appendChild(renderer.domElement);
   /* contexto WebGL perdido (transição de tela cheia/resize em DPR
@@ -1509,14 +1509,47 @@
   var scene = new THREE.Scene();
   var camera = new THREE.PerspectiveCamera(38, 1, 0.1, 400);
 
-  if (THREE.RoomEnvironment) {
-    var pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
-  }
+  /* ambiente de estúdio escuro (foto de produto): sala preta com
+     softboxes em faixa — reflexos alongados e controlados no metal
+     e um brilho suave na borracha, sem o banho claro e azulado do
+     RoomEnvironment, que fazia tudo parecer plástico de jogo */
+  (function () {
+    try {
+      var envScene = new THREE.Scene();
+      var room = new THREE.Mesh(
+        new THREE.BoxGeometry(44, 24, 44),
+        new THREE.MeshBasicMaterial({ color: 0x0a0a0c, side: THREE.BackSide }));
+      envScene.add(room);
+      function softbox(w, h, color, intensity, x, y, z) {
+        var m = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({
+            color: new THREE.Color(color).multiplyScalar(intensity),
+            side: THREE.DoubleSide }));
+        m.position.set(x, y, z);
+        m.lookAt(0, 0, 0);
+        envScene.add(m);
+      }
+      softbox(15, 3.2, 0xfff3e0, 5.2, 0, 10, 2);     // faixa principal em cima
+      softbox(2.6, 11, 0xdfe9f5, 1.9, -11, 3, -2);  // lateral fria discreta
+      softbox(3.2, 8, 0xffe4c4, 1.35, 11, 2, 3);    // lateral quente
+      softbox(12, 2.2, 0xf5f0e8, 0.55, 0, -3, 12);  // preenchimento frontal baixo
+      softbox(11, 2.4, 0xe8eef8, 2.6, 0, 5, -12);   // recorte atrás
+      var pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(envScene, 0.06).texture;
+      pmrem.dispose();
+      envScene.traverse(function (o) {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) o.material.dispose();
+      });
+    } catch (e) { /* sem ambiente: as luzes da cena seguram */ }
+  })();
 
-  var hemi = new THREE.HemisphereLight(0xdfe6f5, 0x14151a, 0.42);
+  var hemi = new THREE.HemisphereLight(0xd8dce2, 0x0c0d10, 0.3);
+  hemi.layers.enable(1); hemi.layers.enable(2);
   scene.add(hemi);
-  var key = new THREE.DirectionalLight(0xfff2e2, 3.1);
+  var key = new THREE.DirectionalLight(0xfff1dd, 2.7);
+  key.layers.enable(1); key.layers.enable(2);
   key.position.set(2.5, 7, 5);
   key.castShadow = true;
   key.shadow.mapSize.set(512, 512);
@@ -1526,10 +1559,12 @@
   key.shadow.bias = -0.0004;
   key.shadow.radius = 2;
   scene.add(key);
-  var rim = new THREE.DirectionalLight(0x9db8ff, 1.7);
+  var rim = new THREE.DirectionalLight(0xa9c1e6, 0.95);
+  rim.layers.enable(1); rim.layers.enable(2);
   rim.position.set(-4.5, 2.5, -3.5);
   scene.add(rim);
-  var fill = new THREE.DirectionalLight(0xe8e2ff, 0.5);
+  var fill = new THREE.DirectionalLight(0xffe9d6, 0.38);
+  fill.layers.enable(1); fill.layers.enable(2);
   fill.position.set(-3, 1.5, 5);
   scene.add(fill);
 
@@ -1541,7 +1576,11 @@
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -1.92;
   ground.receiveShadow = true;
+  /* chão fora da camada fixa: a sombra acompanha o cone e já vem
+     no borrão; redesenhar dobraria a opacidade dela */
   scene.add(ground);
+  camera.layers.enable(1);
+  camera.layers.enable(2);
 
   /* ================= materiais =================
      Textura de verdade, procedural e compartilhada (sem baixar imagem
@@ -1591,8 +1630,9 @@
     var size = o.size || 256;
     var rand = seededRand(o.seed || 12345);
     var oct = [valueNoise(rand, 4), valueNoise(rand, 8), valueNoise(rand, 16),
-      valueNoise(rand, 32), valueNoise(rand, 64)];
-    var wts = [0.32, 0.26, 0.2, 0.13, 0.09];
+      valueNoise(rand, 32), valueNoise(rand, 64), valueNoise(rand, 96)];
+    var wts = [0.3, 0.24, 0.19, 0.13, 0.09, 0.05];
+    var tint = o.tint || [1, 1, 1];
     var fiberNoise = o.fibers ? valueNoise(rand, 96) : null;
     var streakNoise = o.streaks ? valueNoise(rand, 128) : null;
     var mapCv = document.createElement("canvas");
@@ -1610,13 +1650,22 @@
         var speck = rand();
         var tone = o.base + (n - 0.5) * o.vary +
           (speck - 0.5) * (o.speckle || 0);
+        var fiberTerm = 0, streakTerm = 0;
         if (fiberNoise) {
           /* fibras ao longo do perfil (v): variação rápida em u */
-          tone += (fiberNoise((u * 7) % 1, v) - 0.5) * o.fibers;
+          fiberTerm = (fiberNoise((u * 7) % 1, v) - 0.5) * o.fibers;
+          tone += fiberTerm;
         }
         if (streakNoise) {
           /* escovado: listras finas ao longo de v */
-          tone += (streakNoise(u, (v * 0.06) % 1) - 0.5) * o.streaks;
+          streakTerm = (streakNoise(u, (v * 0.06) % 1) - 0.5) * o.streaks;
+          tone += streakTerm;
+        }
+        if (o.pores) {
+          /* poros/pontinhos do material real: craterinhas escuras
+             e grão claro esparsos, quebrando a superfície lisa */
+          if (speck > 0.991) tone -= o.pores;
+          else if (speck < 0.009) tone += o.pores * 0.55;
         }
         if (o.weave) {
           tone += Math.sin(u * Math.PI * 2 * 42) *
@@ -1630,10 +1679,13 @@
         }
         var idx = (y * size + x) * 4;
         var tc = Math.max(0, Math.min(255, tone));
-        mimg.data[idx] = mimg.data[idx + 1] = mimg.data[idx + 2] = tc;
+        mimg.data[idx] = Math.min(255, tc * tint[0]);
+        mimg.data[idx + 1] = Math.min(255, tc * tint[1]);
+        mimg.data[idx + 2] = Math.min(255, tc * tint[2]);
         mimg.data[idx + 3] = 255;
         var rc = Math.max(0, Math.min(255,
-          o.rough + (n - 0.5) * (o.roughVary || 44) + (speck - 0.5) * 20));
+          o.rough + (n - 0.5) * (o.roughVary || 44) + (speck - 0.5) * 20 +
+          fiberTerm * 0.7 + streakTerm * 0.5));
         rimg.data[idx] = rimg.data[idx + 1] = rimg.data[idx + 2] = rc;
         rimg.data[idx + 3] = 255;
       }
@@ -1655,9 +1707,17 @@
     mapCv.width = mapCv.height = size;
     var bumpCv = document.createElement("canvas");
     bumpCv.width = bumpCv.height = size;
+    var roughCv = document.createElement("canvas");
+    roughCv.width = roughCv.height = size;
     var mctx = mapCv.getContext("2d"), bctx = bumpCv.getContext("2d");
+    var rctx = roughCv.getContext("2d");
     var mimg = mctx.createImageData(size, size);
     var bimg = bctx.createImageData(size, size);
+    var rimg = rctx.createImageData(size, size);
+    /* cobre de verdade: sulco escuro entre voltas, corpo avermelhado
+       e só um fio de luz no topo do fio redondo — sem emissivo,
+       quem acende é a luz/ambiente refletindo no metal */
+    var groove = [74, 38, 20], body = [168, 96, 48], crest = [226, 152, 92];
     for (var y = 0; y < size; y++) {
       var v = y / size;
       var ph = (v * turns) % 1;              // posição dentro da volta
@@ -1665,22 +1725,32 @@
       for (var x = 0; x < size; x++) {
         var u = x / size;
         var idx = (y * size + x) * 4;
-        var sheen = 0.55 + 0.45 * round +
-          (streak(u, (v * 0.05) % 1) - 0.5) * 0.22;
-        mimg.data[idx] = Math.min(255, 255 * sheen);
-        mimg.data[idx + 1] = Math.min(255, 196 * sheen);
-        mimg.data[idx + 2] = Math.min(255, 150 * sheen);
+        var vary = 0.92 + (streak(u, (v * 0.05) % 1) - 0.5) * 0.16;
+        var t1 = Math.min(1, round * 1.6);
+        var t2 = Math.max(0, (round - 0.72) / 0.28);
+        for (var ch = 0; ch < 3; ch++) {
+          var col = groove[ch] + (body[ch] - groove[ch]) * t1;
+          col += (crest[ch] - col) * t2 * t2;
+          mimg.data[idx + ch] = Math.min(255, col * vary);
+        }
         mimg.data[idx + 3] = 255;
-        var bv = 40 + 215 * round;
+        var bv = 30 + 225 * round;
         bimg.data[idx] = bimg.data[idx + 1] = bimg.data[idx + 2] = bv;
         bimg.data[idx + 3] = 255;
+        /* topo do fio mais polido, sulco mais áspero/oxidado */
+        var rv = 148 - 62 * round + (streak(u, v) - 0.5) * 26;
+        rimg.data[idx] = rimg.data[idx + 1] = rimg.data[idx + 2] =
+          Math.max(0, Math.min(255, rv));
+        rimg.data[idx + 3] = 255;
       }
     }
     mctx.putImageData(mimg, 0, 0);
     bctx.putImageData(bimg, 0, 0);
+    rctx.putImageData(rimg, 0, 0);
     return {
       map: canvasTex(mapCv, true, 1, 3),
-      bump: canvasTex(bumpCv, false, 1, 3)
+      bump: canvasTex(bumpCv, false, 1, 3),
+      rough: canvasTex(roughCv, false, 1, 3)
     };
   }
   /* cordoalha trançada dos fios que ligam o terminal à bobina */
@@ -1696,10 +1766,10 @@
         var diag = Math.sin((u + v) * Math.PI * 2 * 6) *
           Math.sin((u - v) * Math.PI * 2 * 6);
         var idx = (y * size + x) * 4;
-        var tone = 168 + diag * 62;
-        mimg.data[idx] = Math.min(255, tone * 1.08);
-        mimg.data[idx + 1] = tone * 0.86;
-        mimg.data[idx + 2] = tone * 0.58;
+        var tone = 150 + diag * 58;
+        mimg.data[idx] = Math.min(255, tone * 1.12);
+        mimg.data[idx + 1] = tone * 0.74;
+        mimg.data[idx + 2] = tone * 0.46;
         mimg.data[idx + 3] = 255;
       }
     }
@@ -1710,25 +1780,26 @@
     };
   }
 
-  var rubberTex = surfaceTextures({ seed: 101, base: 214, vary: 52, speckle: 30,
-    rough: 208, roughVary: 36, rx: 16, ry: 3,
+  var rubberTex = surfaceTextures({ seed: 101, base: 208, vary: 66, speckle: 38,
+    pores: 34, tint: [1.03, 1.0, 0.97], rough: 224, roughVary: 34, rx: 16, ry: 3,
     bands: [[0.24, 0.05, -16], [0.76, 0.05, -12]] });
-  var coneTex = surfaceTextures({ seed: 202, base: 216, vary: 46, speckle: 26,
-    fibers: 34, rough: 148, roughVary: 52, rx: 20, ry: 4 });
-  var foamTex = surfaceTextures({ seed: 303, base: 200, vary: 66, speckle: 52,
-    rough: 242, roughVary: 20, rx: 18, ry: 2 });
-  var coatTex = surfaceTextures({ seed: 404, base: 218, vary: 38, speckle: 20,
-    rough: 118, roughVary: 48, rx: 10, ry: 2 });
-  var ferriteTex = surfaceTextures({ seed: 505, base: 206, vary: 58, speckle: 44,
-    rough: 168, roughVary: 44, rx: 12, ry: 2 });
-  var zincTex = surfaceTextures({ seed: 606, base: 224, vary: 34, speckle: 14,
-    streaks: 30, rough: 92, roughVary: 44, rx: 8, ry: 1 });
-  var spiderTex = surfaceTextures({ seed: 707, base: 212, vary: 44, speckle: 22,
-    weave: 30, rough: 232, roughVary: 26, rx: 6, ry: 1 });
-  var kaptonTex = surfaceTextures({ seed: 808, base: 222, vary: 30, speckle: 10,
-    streaks: 18, rough: 104, roughVary: 36, rx: 6, ry: 1 });
-  var plasticTex = surfaceTextures({ seed: 909, base: 222, vary: 30, speckle: 16,
-    rough: 116, roughVary: 40, rx: 4, ry: 1 });
+  var coneTex = surfaceTextures({ seed: 202, base: 212, vary: 58, speckle: 34,
+    fibers: 52, pores: 18, tint: [1.05, 1.01, 0.94],
+    rough: 178, roughVary: 58, rx: 20, ry: 4 });
+  var foamTex = surfaceTextures({ seed: 303, base: 196, vary: 76, speckle: 60,
+    pores: 46, tint: [1.02, 1.0, 0.98], rough: 244, roughVary: 18, rx: 18, ry: 2 });
+  var coatTex = surfaceTextures({ seed: 404, base: 214, vary: 46, speckle: 26,
+    pores: 16, tint: [1.01, 1.0, 0.99], rough: 140, roughVary: 52, rx: 10, ry: 2 });
+  var ferriteTex = surfaceTextures({ seed: 505, base: 200, vary: 72, speckle: 54,
+    pores: 42, tint: [1.07, 1.0, 0.9], rough: 196, roughVary: 48, rx: 12, ry: 2 });
+  var zincTex = surfaceTextures({ seed: 606, base: 220, vary: 40, speckle: 18,
+    streaks: 36, tint: [0.99, 1.0, 1.03], rough: 98, roughVary: 48, rx: 8, ry: 1 });
+  var spiderTex = surfaceTextures({ seed: 707, base: 208, vary: 54, speckle: 28,
+    weave: 36, tint: [1.06, 1.0, 0.88], rough: 236, roughVary: 24, rx: 6, ry: 1 });
+  var kaptonTex = surfaceTextures({ seed: 808, base: 218, vary: 36, speckle: 12,
+    streaks: 22, tint: [1.08, 1.0, 0.86], rough: 112, roughVary: 38, rx: 6, ry: 1 });
+  var plasticTex = surfaceTextures({ seed: 909, base: 218, vary: 36, speckle: 20,
+    pores: 10, rough: 128, roughVary: 42, rx: 4, ry: 1 });
   var coilTex = windingTextures();
   var braidTex = braidTextures();
   /* compat: nomes antigos usados nas variações */
@@ -1739,27 +1810,27 @@
   var MAT = {
     /* borda de borracha: fosca, microtextura, reflexo suave (sem
        brilho de plástico) */
-    rubber:  new THREE.MeshStandardMaterial({ color: 0x232329, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.35, envMapIntensity: 0.32 }),
+    rubber:  new THREE.MeshStandardMaterial({ color: 0x1d1d1f, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.22 }),
     /* cone de papel prensado/polipropileno: fibra visível, acetinado */
-    cone:    new THREE.MeshStandardMaterial({ color: 0x222228, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.02, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.3, envMapIntensity: 0.52 }),
-    gasket:  new THREE.MeshStandardMaterial({ color: 0x17171b, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.5, envMapIntensity: 0.2 }),
+    cone:    new THREE.MeshStandardMaterial({ color: 0x26241f, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.34 }),
+    gasket:  new THREE.MeshStandardMaterial({ color: 0x161617, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.14 }),
     /* cesta de aço com pintura eletrostática fosca */
-    basket:  new THREE.MeshStandardMaterial({ color: 0x2e2e36, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.38, bumpMap: coatTex.bump, bumpScale: 0.22, envMapIntensity: 0.95 }),
+    basket:  new THREE.MeshStandardMaterial({ color: 0x2b2b2d, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.14, envMapIntensity: 0.55 }),
     /* ímã de ferrite: anel escuro fosco, levemente quente, granulado */
-    magnet:  new THREE.MeshStandardMaterial({ color: 0x2f2c29, map: ferriteTex.map, roughnessMap: ferriteTex.rough, roughness: 1.0, metalness: 0.18, bumpMap: ferriteTex.bump, bumpScale: 0.4, envMapIntensity: 0.45 }),
+    magnet:  new THREE.MeshStandardMaterial({ color: 0x38322c, map: ferriteTex.map, roughnessMap: ferriteTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: ferriteTex.bump, bumpScale: 0.28, envMapIntensity: 0.26 }),
     /* placas polares de aço zincado escovado */
-    zinc:    new THREE.MeshStandardMaterial({ color: 0x5d646e, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 1.45, metalness: 0.88, bumpMap: zincTex.bump, bumpScale: 0.12, envMapIntensity: 0.7 }),
-    steel:   new THREE.MeshStandardMaterial({ color: 0xd2d7e0, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.72, metalness: 1.0, bumpMap: zincTex.bump, bumpScale: 0.08, envMapIntensity: 1.3 }),
+    zinc:    new THREE.MeshStandardMaterial({ color: 0x878e97, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 1.5, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.08, envMapIntensity: 0.8 }),
+    steel:   new THREE.MeshStandardMaterial({ color: 0xb9bdc4, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.85, metalness: 1.0, bumpMap: zincTex.bump, bumpScale: 0.05, envMapIntensity: 1.0 }),
     /* bobina de fio de cobre enrolado */
-    copper:  new THREE.MeshStandardMaterial({ color: 0xd98a4a, map: coilTex.map, emissive: 0x5c2c12, emissiveMap: coilTex.map, roughness: 0.32, metalness: 1.0, bumpMap: coilTex.bump, bumpScale: 0.55, envMapIntensity: 1.35 }),
+    copper:  new THREE.MeshStandardMaterial({ color: 0xffffff, map: coilTex.map, roughnessMap: coilTex.rough, roughness: 1.0, metalness: 1.0, bumpMap: coilTex.bump, bumpScale: 0.3, envMapIntensity: 1.05 }),
     /* former de kapton âmbar onde a bobina é enrolada */
-    kapton:  new THREE.MeshStandardMaterial({ color: 0x8a5a24, map: kaptonTex.map, roughnessMap: kaptonTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: kaptonTex.bump, bumpScale: 0.1, envMapIntensity: 0.7 }),
+    kapton:  new THREE.MeshStandardMaterial({ color: 0x7d5020, map: kaptonTex.map, roughnessMap: kaptonTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: kaptonTex.bump, bumpScale: 0.06, envMapIntensity: 0.45 }),
     /* cordoalha de cobre estanhado dos terminais até a bobina */
-    tinsel:  new THREE.MeshStandardMaterial({ color: 0xc98d4e, map: braidTex.map, emissive: 0x331a08, emissiveMap: braidTex.map, roughness: 0.42, metalness: 0.9, bumpMap: braidTex.bump, bumpScale: 0.4, envMapIntensity: 1.1 }),
-    spider:  new THREE.MeshStandardMaterial({ color: 0xc79a24, map: spiderTex.map, roughnessMap: spiderTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: spiderTex.bump, bumpScale: 0.35, envMapIntensity: 0.3 }),
-    red:     new THREE.MeshStandardMaterial({ color: 0xc01f24, map: plasticTex.map, roughnessMap: plasticTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: plasticTex.bump, bumpScale: 0.12, envMapIntensity: 0.7 }),
-    blackCap:new THREE.MeshStandardMaterial({ color: 0x1d1d22, map: plasticTex.map, roughnessMap: plasticTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: plasticTex.bump, bumpScale: 0.12, envMapIntensity: 0.7 }),
-    darkSteel:new THREE.MeshStandardMaterial({ color: 0x3a3d45, roughness: 0.5, metalness: 0.85, envMapIntensity: 0.8 })
+    tinsel:  new THREE.MeshStandardMaterial({ color: 0xe6d9c8, map: braidTex.map, roughness: 0.46, metalness: 0.95, bumpMap: braidTex.bump, bumpScale: 0.25, envMapIntensity: 0.9 }),
+    spider:  new THREE.MeshStandardMaterial({ color: 0xa37c2c, map: spiderTex.map, roughnessMap: spiderTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: spiderTex.bump, bumpScale: 0.22, envMapIntensity: 0.2 }),
+    red:     new THREE.MeshStandardMaterial({ color: 0xa31d22, map: plasticTex.map, roughnessMap: plasticTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: plasticTex.bump, bumpScale: 0.07, envMapIntensity: 0.5 }),
+    blackCap:new THREE.MeshStandardMaterial({ color: 0x1b1b1d, map: plasticTex.map, roughnessMap: plasticTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: plasticTex.bump, bumpScale: 0.07, envMapIntensity: 0.45 }),
+    darkSteel:new THREE.MeshStandardMaterial({ color: 0x3d3f44, roughness: 0.52, metalness: 0.85, envMapIntensity: 0.65 })
   };
 
   function lathe(points, mat, seg) {
@@ -1800,33 +1871,38 @@
   }
 
   /* conjunto motor de um sub de verdade, entre a cesta e embaixo:
-     former de kapton + bobina de fio de cobre enrolado (excursionam
-     junto com o cone, entrando e saindo do entreferro), peça polar
+     former de kapton + bobina de fio de cobre enrolado, peça polar
      central, placa polar superior zincada, anel de ferrite fosco,
      placa inferior e capa de borracha com respiro. A silhueta
-     externa é a mesma de antes — só ganha as peças reais. */
-  function buildMotor(fixedG, movingG, o) {
-    /* former + bobina: parte móvel, colada embaixo do cone. O
-       enrolamento de cobre fica exposto no meio — acima da aranha
-       até a placa polar — como nos subs de paredão de verdade */
-    var formerTop = o.formerTopY == null ? 0.10 : o.formerTopY;
+     externa é a mesma de antes — só ganha as peças reais.
+     Pedido do Daniel: só a parte de cima (cone, calota e borda)
+     reage aos graves; toda a interna — ímã, placas, bobina/fios
+     de cobre e cordoalhas — fica FIXA, sem excursão nem tremida.
+     Por isso o motor inteiro entra no grupo fixo. */
+  function buildMotor(fixedG, o) {
+    /* former + bobina fixos: o enrolamento de cobre fica exposto
+       no meio — acima da aranha até a placa polar — como nos subs
+       de paredão de verdade, mas não se mexe com o grave. O topo
+       do former fica logo acima do cobre p/ o cone excursando
+       nunca atravessar a peça fixa. */
+    var formerTop = o.formerTopY == null ? -0.12 : o.formerTopY;
     var former = lathe([[0.585, formerTop], [0.595, -0.66], [0.52, -0.66],
       [0.51, formerTop]], MAT.kapton, 56);
     former.name = "detail";
-    movingG.add(former);
+    fixedG.add(former);
     var coil = new THREE.Mesh(
       new THREE.CylinderGeometry(0.625, 0.625, 0.52, 64, 1, true),
       MAT.copper);
     coil.position.y = -0.42;              // cobre de -0.16 até -0.68
     coil.castShadow = true;
     coil.name = "detail";
-    movingG.add(coil);
+    fixedG.add(coil);
     /* bordinhas do enrolamento (primeira/última volta mais escura) */
     [-0.165, -0.675].forEach(function (ey) {
       var edge = lathe(arcPts(0.623, ey, 0.016, 0, Math.PI * 2, 8),
         MAT.copper, 64);
       edge.name = "detail";
-      movingG.add(edge);
+      fixedG.add(edge);
     });
 
     /* peça polar central fixa, dentro da bobina */
@@ -1960,9 +2036,9 @@
   spiderRing.name = "detail";
   fixed.add(spiderRing);
 
-  /* motor: bobina de cobre + former (móveis), placas polares,
+  /* motor fixo: bobina de cobre + former, placas polares,
      ferrite e capa de borracha embaixo */
-  buildMotor(fixed, moving, {
+  buildMotor(fixed, {
     topY: -0.72, plateH: 0.12, ferriteH: 0.50, bottomH: 0.14, bootH: 0.14,
     rPlate: 1.05, rFerrite: 1.09, rBottom: 1.00, rBoot: 0.96
   });
@@ -2102,11 +2178,11 @@
      cilíndrico preto grande atrás. Só cone + calota + borda pulsam;
      aro, cesta e ímã ficam fixos, com a mesma física da outra variação. */
   var silverMat = new THREE.MeshStandardMaterial({
-    color: 0xd6dade, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.85, metalness: 0.92, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 1.2 });
+    color: 0xc7cbd1, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.95, metalness: 0.92, bumpMap: coatTex.bump, bumpScale: 0.06, envMapIntensity: 0.95 });
   var rimSilverMat = new THREE.MeshStandardMaterial({
-    color: 0xe9ecef, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.68, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.06, envMapIntensity: 1.3 });
+    color: 0xdde0e5, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.8, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.04, envMapIntensity: 1.05 });
   var darkSpiderMat = new THREE.MeshStandardMaterial({
-    color: 0x3f3f46, map: spiderTex.map, roughnessMap: spiderTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: spiderTex.bump, bumpScale: 0.35, envMapIntensity: 0.3 });
+    color: 0x3a3a3c, map: spiderTex.map, roughnessMap: spiderTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: spiderTex.bump, bumpScale: 0.22, envMapIntensity: 0.2 });
 
   function buildParedao() {
     var root = new THREE.Group();
@@ -2169,9 +2245,8 @@
     spiderRingP.name = "detail";
     fixedP.add(spiderRingP);
 
-    /* motor: bobina de cobre móvel, placas polares, ferrite e capa */
-    buildMotor(fixedP, movingP, {
-      formerTopY: 0.0,
+    /* motor fixo: bobina de cobre, placas polares, ferrite e capa */
+    buildMotor(fixedP, {
       topY: -0.70, plateH: 0.12, ferriteH: 0.54, bottomH: 0.16, bootH: 0.14,
       rPlate: 1.06, rFerrite: 1.11, rBottom: 1.01, rBoot: 0.97
     });
@@ -2292,11 +2367,11 @@
      cilíndrico de lateral prateada e terminais metálicos embaixo.
      Só cone + borda pulsam; aro, cesta e ímã ficam fixos. */
   var smoothConeMat = new THREE.MeshStandardMaterial({
-    color: 0x202027, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 0.88, metalness: 0.03, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.18, envMapIntensity: 0.55 });
+    color: 0x23221f, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.12, envMapIntensity: 0.38 });
   var rimBlackMat = new THREE.MeshStandardMaterial({
-    color: 0x1c1c21, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.3, bumpMap: coatTex.bump, bumpScale: 0.18, envMapIntensity: 0.85 });
+    color: 0x1e1e20, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 0.55 });
   var basketBlackMat = new THREE.MeshStandardMaterial({
-    color: 0x25252d, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.4, bumpMap: coatTex.bump, bumpScale: 0.2, envMapIntensity: 0.95 });
+    color: 0x272729, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.12, envMapIntensity: 0.55 });
 
   function buildPreto() {
     var root = new THREE.Group();
@@ -2354,9 +2429,9 @@
     spiderRingB.name = "detail";
     fixedB.add(spiderRingB);
 
-    /* motor com o visual dele: anel/ímã prateados, bobina de cobre
-       móvel no meio, placa e capa pretas embaixo */
-    buildMotor(fixedB, movingB, {
+    /* motor fixo com o visual dele: anel/ímã prateados, bobina de
+       cobre fixa no meio, placa e capa pretas embaixo */
+    buildMotor(fixedB, {
       topY: -0.70, plateH: 0.15, ferriteH: 0.55, bottomH: 0.14, bootH: 0.12,
       rPlate: 1.13, rFerrite: 1.10, rBottom: 1.00, rBoot: 0.96,
       plateMat: silverMat, ferriteMat: silverMat,
@@ -2418,14 +2493,14 @@
     var cv = document.createElement("canvas");
     cv.width = 1024; cv.height = 64;
     var ctx = cv.getContext("2d");
-    ctx.fillStyle = "#26262c";
+    ctx.fillStyle = "#232321";
     ctx.fillRect(0, 0, cv.width, cv.height);
     var seed = 1234567;
     function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
     /* listras verticais na textura viram linhas radiais na calota
        (o u do lathe gira em volta do eixo) */
     for (var bx = 0; bx < cv.width; bx += 1) {
-      var a = rnd() * 0.34;
+      var a = rnd() * 0.22;
       ctx.fillStyle = rnd() > 0.5
         ? "rgba(210,216,224," + a + ")"
         : "rgba(0,0,0," + a + ")";
@@ -2438,10 +2513,10 @@
     return tex;
   }
   var brushedMat = new THREE.MeshStandardMaterial({
-    map: brushedTexture(), roughness: 0.38, metalness: 0.6, envMapIntensity: 1.0,
+    map: brushedTexture(), roughness: 0.46, metalness: 0.72, envMapIntensity: 0.8,
     side: THREE.DoubleSide });
   var grooveMat = new THREE.MeshStandardMaterial({
-    color: 0x2e2e35, roughness: 0.6, metalness: 0.2 });
+    color: 0x2c2c2e, roughness: 0.62, metalness: 0.15 });
 
   function buildSlim() {
     var root = new THREE.Group();
@@ -2570,11 +2645,12 @@
      p/ continuar legível no tema preto */
   var nameMaterial = new THREE.MeshStandardMaterial({
     map: nameTexture,
-    emissive: 0x8a8a8a,
+    emissive: 0x2e2e2e,
     emissiveMap: nameTexture,
-    roughness: 0.38,
-    metalness: 0.35,
-    envMapIntensity: 0.9,
+    roughness: 0.5,
+    metalness: 0.18,
+    specularIntensity: 0.5,
+    envMapIntensity: 0.6,
     transparent: true,
     alphaTest: 0.01,
     depthWrite: false,
@@ -2796,6 +2872,25 @@
   };
   var currentVariant = "classico";
   var currentDeform = deformClassic;
+
+  /* camadas p/ o desfoque seletivo: 1 = estrutura fixa (cesta,
+     ímã, bobina/cobre, cordoalhas, terminais), 2 = parte de cima
+     que excursiona (cone, calota, nome e borda). Os clones da
+     grade copiam as camadas do molde. No quadro com desfoque, a
+     parte fixa é redesenhada nítida por cima do borrão — só a
+     parte de cima borra com o grave. */
+  Object.keys(VARIANTS).forEach(function (id) {
+    VARIANTS[id].template.traverse(function (o) {
+      if (!o.isMesh) return;
+      var movingPart = o.name === "surround";
+      var up = o;
+      while (up) {
+        if (up.name === "moving") { movingPart = true; break; }
+        up = up.parent;
+      }
+      o.layers.enable(movingPart ? 2 : 1);
+    });
+  });
 
   /* ================= grade de subs =================
      O sub montado acima é o molde. Cada cópia compartilha geometrias e
@@ -6230,6 +6325,8 @@
   var blurTargets = null;      // { scene, acc: [a, b], prev, w, h }
   var blurWarm = false;
   var blurQuadScene = null, blurQuadCam = null;
+  var depthOnlyMat = null;   // profundidade da parte móvel (desfoque seletivo)
+  var lastBlurCamPos = null;
   var blurBlendMat = null, blurCopyMat = null;
   var blurSizeV = null;
   function ensureBlurTargets() {
@@ -6299,7 +6396,7 @@
          idêntico ao pausado. A aproximação anterior levantava os pretos
          e o sub parecia acender quando o grave entrava. */
       blurCopyMat = new THREE.ShaderMaterial({
-        uniforms: { tDiffuse: { value: null }, uExposure: { value: 1.18 } },
+        uniforms: { tDiffuse: { value: null }, uExposure: { value: 1.06 } },
         vertexShader: vert,
         fragmentShader:
           "uniform sampler2D tDiffuse; uniform float uExposure;" +
@@ -6359,6 +6456,12 @@
       ? Math.min(0.9, Math.exp(-dt / (0.010 + 0.082 * blurAmount)))
       : 0;
     if (dragging) decay *= 0.3;   // girando a câmera, sem rastro da cena
+    if (lastBlurCamPos) {
+      var camMoved = camera.position.distanceToSquared(lastBlurCamPos);
+      if (camMoved > 0.000004) decay *= 0.35;
+    }
+    if (!lastBlurCamPos) lastBlurCamPos = new THREE.Vector3();
+    lastBlurCamPos.copy(camera.position);
     var next = 1 - bt.prev;
     blurBlendMat.uniforms.tCurrent.value = bt.scene.texture;
     blurBlendMat.uniforms.tPrev.value = bt.acc[bt.prev].texture;
@@ -6376,6 +6479,26 @@
     renderer.render(blurQuadScene, blurQuadCam);
     bt.prev = next;
     blurWarm = true;
+    /* desfoque seletivo: a estrutura fixa (cesta/ímã/bobina de
+       cobre/cordoalhas) não borra com o grave. Redesenha só ela,
+       nítida e em resolução cheia, por cima do acumulado. A
+       profundidade da parte móvel entra antes (só depth, sem
+       cor) p/ a parte fixa atrás do cone não vazar por cima dele. */
+    if (!depthOnlyMat) {
+      depthOnlyMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+    }
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    camera.layers.set(2);
+    scene.overrideMaterial = depthOnlyMat;
+    renderer.render(scene, camera);
+    scene.overrideMaterial = null;
+    camera.layers.set(1);
+    renderer.render(scene, camera);
+    camera.layers.set(0);
+    camera.layers.enable(1);
+    camera.layers.enable(2);
+    renderer.autoClear = true;
   }
 
   /* ================= loop ================= */
@@ -6462,17 +6585,11 @@
         lastDeformed = renderX;
       }
 
-      /* o conjunto inteiro treme de leve nas pancadas fortes: deslocamento
-         e giro minúsculos da grade, proporcionais à energia do shake */
-      if (shakeAmp > 0) {
-        var sh = shakeAmp * (subCount === 1 ? 1 : 0.55);
-        gridGroup.position.set(
-          Math.sin(shakePhase * 1.13) * 0.016 * sh,
-          Math.sin(shakePhase * 1.71 + 0.8) * 0.013 * sh,
-          Math.cos(shakePhase * 0.97) * 0.010 * sh);
-        gridGroup.rotation.z = Math.sin(shakePhase * 1.31) * 0.0045 * sh;
-        gridGroup.rotation.x = Math.cos(shakePhase * 1.53) * 0.0035 * sh;
-      } else if (gridGroup.position.lengthSq() > 0) {
+      /* sem tremida do conjunto: cesta, ímã, bobina e cordoalhas
+         ficam parados; só cone/calota/borda reagem ao grave (o
+         shakeAmp segue existindo só como energia p/ o desfoque) */
+      if (gridGroup.position.lengthSq() > 0 ||
+          gridGroup.rotation.x !== 0 || gridGroup.rotation.z !== 0) {
         gridGroup.position.set(0, 0, 0);
         gridGroup.rotation.set(0, 0, 0);
       }
