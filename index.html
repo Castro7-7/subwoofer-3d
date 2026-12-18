@@ -2720,7 +2720,7 @@
   function collectNameLabels() {
     nameLabels = [];
     nameGhosts = [];
-    var nLevels = (typeof GHOST_LEVELS === "number") ? GHOST_LEVELS : 16;
+    var nLevels = (typeof GHOST_LEVELS === "number") ? GHOST_LEVELS : 7;
     ghostGroups = [];
     ghostSurrounds = [];
     for (var li = 0; li < nLevels; li++) {
@@ -3011,7 +3011,8 @@
      envelope suavizado, sem alternância quadro a quadro. Geometria e
      materiais são compartilhados entre clones; em grade grande as
      amostras são espaçadas (stride) mantendo a massa total. */
-  var GHOST_LEVELS = 16;   // amostras do obturador ao longo do rastro
+  var GHOST_LEVELS = 7;    // amostras leves do obturador (16 travava o Redmi)
+  var ghostStridePerf = 1; // adaptativo: espaça amostras se o fps cair
   var ghostWeight = [];    // peso em sino: meio forte, cauda fraca
   var ghostOpacity = [];
   var ghostPastX = [];
@@ -3060,20 +3061,21 @@
     var key = src.uuid + "_" + level;
     var m = ghostMatCache[key];
     if (!m) {
-      m = src.clone();
-      m.transparent = true;
-      m.opacity = 0;
-      m.depthWrite = false;
-      m.depthTest = true;
-      if (src === nameMaterial) {
-        /* nome do rastro: textura borrada, sem alphaTest (as bordas
-           difusas das letras precisam passar) e metade da opacidade */
-        m.map = nameBlurTexture;
-        m.emissiveMap = nameBlurTexture;
-        m.alphaTest = 0;
-        m.userData.ghostOpacityFactor = 0.65;
-      }
-      softenGhostMaterial(m, level);
+      /* material básico sem luz: o fantasma é massa borrada, não
+         precisa de env/bump/rugosidade por fragmento — era o custo
+         escondido das 16 amostras com material padrão completo */
+      var isName = src === nameMaterial;
+      m = new THREE.MeshBasicMaterial({
+        color: isName ? 0xffffff
+          : (src.color ? src.color.clone().multiplyScalar(0.92) : 0x40434a),
+        map: isName ? nameBlurTexture : (src.map || null),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        depthTest: true,
+        side: src.side
+      });
+      if (isName) m.userData.ghostOpacityFactor = 0.65;
       ghostMatCache[key] = m;
       ghostMaterials[level].push(m);
     }
@@ -3114,11 +3116,15 @@
       var g = new THREE.Group();
       g.name = "motionGhost" + level;
       g.visible = false;
+      var meshSeen = 0;
       for (var i = 0; i < mv.children.length; i++) {
+        /* só cone + calota + nome leem no borrão; anéis de junção
+           fora (draw call e overdraw à toa) */
+        if (mv.children[i].isMesh && ++meshSeen > 2) continue;
         var part = cloneMoving(mv.children[i], level);
         if (part) g.add(part);
       }
-      if (surroundMesh) {
+      if (false && surroundMesh) {
         /* a geometria da borda já está deformada p/ a excursão atual;
            o deslocamento local -renderX (em updateMotionBlur) faz a
            borda interna do fantasma cair na posição passada */
@@ -3169,11 +3175,12 @@
     var strength = blurSetting === 0 ? 0 : clamp01(blurAmount * 1.15);
     /* grade grande: amostras espaçadas, opacidade compensada p/
        manter a massa do borrão sem multiplicar o custo */
-    var stride = subCount > 12 ? 3 : subCount > 4 ? 2 : 1;
+    var stride = Math.max(subCount > 12 ? 3 : subCount > 4 ? 2 : 1,
+      ghostStridePerf);
     /* janela do obturador: grave fraco = exposição curta e nítida,
        grave forte = exposição longa e massa borrada */
     var shutter = 0.045 + 0.130 * strength;
-    var amp = 0.130 * Math.pow(strength, 0.75) * stride;
+    var amp = 0.235 * Math.pow(strength, 0.75) * stride;
     for (var level = 0; level < GHOST_LEVELS; level++) {
       var age = (level + 0.5) / GHOST_LEVELS;   // 0 novo, 1 cauda
       var past = ghostSample(ghostClock - shutter * age);
@@ -3310,7 +3317,8 @@
     }
     return best;
   }
-  var qualityScale = 1;        // fixo: resolução nunca é rebaixada
+  var qualityScale = 1;        // adaptativo por fps (ver adaptQuality)
+  var perfTier = 0;            // 0 cheio .. 3 alívio máximo
   function applyPixelRatio() {
     /* resolução cheia da tela, sempre: DPR integral do aparelho
        (2400×1080 no Redmi), sem escala reduzida nem degradação
@@ -3321,8 +3329,8 @@
        saturava a GPU do Redmi gravando. ~2,15 Mpx com antialias
        mantem a nitidez percebida (o gravador nativo captura 1080
        de largura) cortando ~20% dos pixels do passe único. */
-    var budget = subCount > 20 ? 900000 : subCount > 8 ? 1250000
-      : subCount > 1 ? 1650000 : 2150000;
+    var budget = (subCount > 20 ? 900000 : subCount > 8 ? 1250000
+      : subCount > 1 ? 1650000 : 2150000) * qualityScale;
     var cssPx = Math.max(1, window.innerWidth * window.innerHeight);
     var cap = Math.min(2.5, Math.sqrt(budget / cssPx));
     var pr = Math.min(window.devicePixelRatio || 1, cap);
@@ -6689,6 +6697,8 @@
     },
     get blurSetting() { return blurSetting; },
     get qualityScale() { return qualityScale; },
+    get perfTier() { return perfTier; },
+    get frameEma() { return frameEma; },
     get bassTriggers() { return bassTriggers; },
     get hasTrack() { return hasTrack; },
     get playing() { return hasTrack && !audioEl.paused; },
@@ -6798,9 +6808,34 @@
   var frameEma = 16.7, qualityTimer = 0, qualityCooldown = 0;
   var radioTickAcc = 0;
   function adaptQuality(dtMs, dt) {
-    /* só mede: a resolução da prévia nunca é
-       rebaixados automaticamente (era o sub pixelado) */
     if (dtMs > 3 && dtMs < 90) frameEma += (dtMs - frameEma) * 0.045;
+    qualityCooldown -= dt;
+    if (qualityCooldown > 0) return;
+    /* cai rápido quando trava, volta devagar quando sobra — sem
+       oscilar: degraus com histerese e espera entre trocas.
+       Degrau mexe em amostras do borrão e teto de pixels; o
+       visual aprovado fica, só o custo cai. */
+    if (frameEma > 19 && perfTier < 3) {
+      qualityTimer += dt;
+      if (qualityTimer > 0.7) {
+        perfTier++; qualityTimer = 0; qualityCooldown = 1.2;
+        applyPerfTier();
+      }
+    } else if (frameEma < 12.5 && perfTier > 0) {
+      qualityTimer -= dt;
+      if (qualityTimer < -4) {
+        perfTier--; qualityTimer = 0; qualityCooldown = 2;
+        applyPerfTier();
+      }
+    } else {
+      qualityTimer = 0;
+    }
+  }
+  function applyPerfTier() {
+    qualityScale = [1, 0.82, 0.66, 0.52][perfTier];
+    ghostStridePerf = [1, 1, 2, 3][perfTier];
+    applyPixelRatio();
+    lastRenderedX = null;
   }
   /* agendamento único + watchdog anti-congelamento: se o webview
      suspender o requestAnimationFrame (foi o que travou sub + rádio
@@ -6870,7 +6905,7 @@
       }
       deformFrame++;
       if (Math.abs(renderX - lastDeformed) > 0.0006) {
-        currentDeform(renderX, true);
+        currentDeform(renderX, perfTier < 3 || deformFrame % 2 === 0);
         lastDeformed = renderX;
       }
 
@@ -6936,6 +6971,7 @@
       if (needsRender || recording) {
         /* sombra a cada 3 quadros: custo invisível cede, não o sub */
         if (subCount <= 8 &&
+            (perfTier === 0 || deformFrame % (perfTier + 1) === 0) &&
             (Math.abs(renderX) > 0.001 || layoutDelta > 0.002)) {
           renderer.shadowMap.needsUpdate = true;
         }
