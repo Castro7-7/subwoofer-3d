@@ -1336,6 +1336,12 @@
   var shakePhase = 0;
   var blurSetting = 1.0;      // slider de desfoque: 0 a 1.5
   var blurAmount = 0;         // desfoque aplicado agora (segue a velocidade)
+  /* histórico do fantasma declarado CEDO de propósito: resize() roda
+     na inicialização, antes da seção do fantasma, e chama
+     disposeGhostTarget() — se a declaração ficasse só lá embaixo,
+     ghostHistory ainda seria undefined aqui e o .length derrubaria
+     o script inteiro (foi o bug do banner vermelho sem sub). */
+  var ghostHistory = [];      // { x, t } posições recentes do cone
   var auto = false;           // sem botão: o sub responde só à música
 
   /* estado do detector de graves (preenchido pela análise da música) */
@@ -5881,7 +5887,7 @@
       recSavedCam = null;
     }
     resize(true);                       // força: o tamanho útil não mudou
-    if (typeof ghostHistory !== "undefined") ghostHistory.length = 0;
+    if (Array.isArray(ghostHistory)) ghostHistory.length = 0;
     lastRenderedX = null;
   }
   function disconnectRecAudio() {
@@ -6470,11 +6476,14 @@
   var ghostTarget = null;      // alvo transparente só da parte móvel
   var ghostQuadScene = null, ghostQuadCam = null, ghostMat = null;
   var depthOnlyMat = null;
-  var ghostHistory = [];       // { x, t } posições recentes do cone
+  if (!Array.isArray(ghostHistory)) ghostHistory = [];
   var ghostSizeV = null;
   function disposeGhostTarget() {
-    if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
-    ghostHistory.length = 0;
+    try {
+      if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
+    } catch (e) { ghostTarget = null; }
+    if (Array.isArray(ghostHistory)) ghostHistory.length = 0;
+    else ghostHistory = [];
   }
   function ensureGhostTarget() {
     if (!ghostSizeV) ghostSizeV = new THREE.Vector2();
@@ -6570,7 +6579,8 @@
   }
   function renderGhost(xPos, opacity) {
     if (opacity <= 0.004) return;
-    ensureGhostTarget();
+    try { ensureGhostTarget(); } catch (e) { return; }
+    if (!ghostTarget || !ghostQuadScene || !ghostMat) return;
     if (!depthOnlyMat) {
       /* DoubleSide: a superfície visível do cone (lathe) é a face
          de trás; com FrontSide o passe de profundidade descartaria
@@ -6613,6 +6623,7 @@
   function ghostXAt(now, agoMs) {
     var target = now - agoMs;
     var best = null;
+    if (!Array.isArray(ghostHistory)) ghostHistory = [];
     for (var i = ghostHistory.length - 1; i >= 0; i--) {
       if (ghostHistory[i].t <= target) { best = ghostHistory[i]; break; }
     }
@@ -6630,9 +6641,12 @@
     nameMaterial.opacity = 1;
     renderer.render(scene, camera);
     var now = performance.now();
-    ghostHistory.push({ x: renderX, t: now });
-    while (ghostHistory.length > 2 &&
-           now - ghostHistory[0].t > 90) ghostHistory.shift();
+    try {
+      if (!Array.isArray(ghostHistory)) ghostHistory = [];
+      ghostHistory.push({ x: renderX, t: now });
+      while (ghostHistory.length > 2 &&
+             now - ghostHistory[0].t > 90) ghostHistory.shift();
+    } catch (e) { ghostHistory = []; }
     if (blurAmount <= 0.01 || blurSetting === 0) return;
     /* 2) rastro curto da parte móvel por cima, em blending
        aditivo: só soma, nunca escurece o quadro atual.
