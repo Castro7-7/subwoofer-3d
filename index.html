@@ -2661,6 +2661,30 @@
   nameTexture.colorSpace = THREE.SRGBColorSpace;
   nameTexture.anisotropy = Math.min(4,
     renderer.capabilities.getMaxAnisotropy() || 1);
+  /* versão borrada do nome p/ o rastro do desfoque: reduz e amplia
+     de volta (borrão sem depender de ctx.filter), p/ as cópias do
+     nome lerem como massa difusa e não como segunda leitura nítida */
+  var nameBlurCanvas = document.createElement("canvas");
+  nameBlurCanvas.width = 1024;
+  nameBlurCanvas.height = 512;
+  var nameBlurCtx = nameBlurCanvas.getContext("2d");
+  var nameBlurTmp = document.createElement("canvas");
+  nameBlurTmp.width = 160;
+  nameBlurTmp.height = 80;
+  var nameBlurTmpCtx = nameBlurTmp.getContext("2d");
+  var nameBlurTexture = new THREE.CanvasTexture(nameBlurCanvas);
+  nameBlurTexture.colorSpace = THREE.SRGBColorSpace;
+  nameBlurTexture.anisotropy = nameTexture.anisotropy;
+  function refreshNameBlurTexture() {
+    nameBlurTmpCtx.clearRect(0, 0, 160, 80);
+    nameBlurTmpCtx.imageSmoothingEnabled = true;
+    nameBlurTmpCtx.drawImage(nameCanvas, 0, 0, 160, 80);
+    nameBlurCtx.clearRect(0, 0, 1024, 512);
+    nameBlurCtx.imageSmoothingEnabled = true;
+    try { nameBlurCtx.imageSmoothingQuality = "high"; } catch (e) {}
+    nameBlurCtx.drawImage(nameBlurTmp, 0, 0, 1024, 512);
+    nameBlurTexture.needsUpdate = true;
+  }
   /* nome como tinta/relevo na calota: recebe a mesma luz do sub
      (não acende sozinho no grave), com um brilho próprio discreto
      p/ continuar legível no tema preto */
@@ -2696,17 +2720,22 @@
   function collectNameLabels() {
     nameLabels = [];
     nameGhosts = [];
-    ghostGroups = [[], [], [], [], [], []];
-    ghostSurrounds = [[], [], [], [], [], []];
+    var nLevels = (typeof GHOST_LEVELS === "number") ? GHOST_LEVELS : 16;
+    ghostGroups = [];
+    ghostSurrounds = [];
+    for (var li = 0; li < nLevels; li++) {
+      ghostGroups.push([]);
+      ghostSurrounds.push([]);
+    }
     if (typeof gridGroup === "undefined" || !gridGroup) return;
     gridGroup.traverse(function (o) {
       if (o.name === "nameLabel") nameLabels.push(o);
       else if (o.name === "nameGhost") nameGhosts.push(o);
-      else if (o.name.length === 12 &&
-          o.name.indexOf("motionGhost") === 0) {
-        ghostGroups[parseInt(o.name.charAt(11), 10)].push(o);
-      } else if (o.name.indexOf("motionGhostSurround") === 0) {
-        ghostSurrounds[parseInt(o.name.charAt(19), 10)].push(o);
+      else if (o.name.indexOf("motionGhostSurround") === 0) {
+        ghostSurrounds[parseInt(o.name.slice(19), 10)].push(o);
+      } else if (o.name.indexOf("motionGhost") === 0 &&
+          !isNaN(parseInt(o.name.slice(11), 10))) {
+        ghostGroups[parseInt(o.name.slice(11), 10)].push(o);
       }
     });
   }
@@ -2865,6 +2894,7 @@
     ctx.restore();
     try { ctx.letterSpacing = "0px"; } catch (e) { /* sem suporte */ }
     nameTexture.needsUpdate = true;
+    refreshNameBlurTexture();
   }
   drawNameTexture();
 
@@ -2957,36 +2987,75 @@
   var currentDeform = deformClassic;
 
   /* ================= desfoque de movimento na própria cena =================
-     Foto de longa exposição: a parte móvel (cone, calota, borda e
-     nome) ganha cópias fantasmas translúcidas nas posições que ela
-     ocupou nos últimos ~16-80 ms, mais duas cópias nas extremidades
-     do curso recente (topo e fundo da excursão) — como nos vídeos
-     reais de sub tremendo forte, onde o cone/calota viram massa
-     borrada com o contorno duplicado nas extremidades, o nome/logo
-     aparece fantasma duplicado e a borda rola e borra junto,
-     enquanto cesta/ímã/estrutura fixa permanecem nítidos.
-     Quanto maior a velocidade/grave,
-     maior o espaçamento entre as cópias e a opacidade — a tremida
-     chega a duplicar o contorno, igual na vida real. Parado ou com
-     grave fraco, some e volta nítido.
+     Longa exposição de verdade, integrada na própria cena: a parte
+     móvel (cone, calota, borda e nome) é amostrada em 16 instantes
+     uniformes ao longo da janela do "obturador" (45-175 ms conforme
+     a força do grave), cada amostra com opacidade individual bem
+     baixa e peso em sino (mais peso no meio do rastro, cauda longa
+     e fraca). Como as amostras são uniformes no tempo, elas se
+     adensam sozinhas onde o cone mora mais tempo — as extremidades
+     do curso — igual à foto/vídeo real de sub tremendo forte. As
+     bordas de cada cópia dissolvem por fresnel (queda de opacidade
+     onde a superfície vira de costas p/ a câmera) e a cópia expande
+     um fio no raio conforme envelhece, então os contornos se fundem
+     numa massa borrada contínua em vez de duplicação nítida. O nome
+     entra com a textura já borrada e opacidade menor: rastro difuso,
+     sem segunda leitura; o nome atual segue legível por cima.
+     Parado ou com grave fraco, some e volta nítido.
      Sem pós-processamento e sem alvo intermediário (isso piscava
      preto no Redmi): é geometria normal no passe único, com a mesma
      luz/material da peça atual, depthWrite desligado e depthTest
-     ligado — o fantasma nunca escurece a cena, nunca vaza por cima
-     da estrutura fixa (ímã/cobre/cesta) nem do cone atual, e a cópia
+     ligado — o borrão nunca escurece a cena, nunca vaza por cima da
+     estrutura fixa (ímã/cobre/cesta) nem do cone atual, e a cópia
      atual opaca e nítida fica sempre por cima. Opacidade segue um
-     envelope suavizado (ataque ~35 ms, queda ~100 ms), sem
-     alternância quadro a quadro. Geometria e materiais são
-     compartilhados entre clones; em grade grande o nº de cópias cai. */
-  var GHOST_LEVELS = 6;   // 4 de rastro + extremidade inferior/superior
-  var ghostLag = [0.016, 0.034, 0.055, 0.080, 0, 0];
-  var ghostBaseOpacity = [0.42, 0.34, 0.25, 0.16, 0.32, 0.32];
-  var ghostOpacity = [0, 0, 0, 0, 0, 0];
-  var ghostPastX = [0, 0, 0, 0, 0, 0];
-  var ghostGroups = [[], [], [], [], [], []];    // grupos na grade atual
-  var ghostSurrounds = [[], [], [], [], [], []];
-  var ghostMaterials = [[], [], [], [], [], []]; // materiais por nível
+     envelope suavizado, sem alternância quadro a quadro. Geometria e
+     materiais são compartilhados entre clones; em grade grande as
+     amostras são espaçadas (stride) mantendo a massa total. */
+  var GHOST_LEVELS = 16;   // amostras do obturador ao longo do rastro
+  var ghostWeight = [];    // peso em sino: meio forte, cauda fraca
+  var ghostOpacity = [];
+  var ghostPastX = [];
+  var ghostGroups = [];    // grupos na grade atual, por nível
+  var ghostSurrounds = [];
+  var ghostMaterials = []; // materiais por nível
+  var ghostEdgeUniforms = []; // uniforms de dissolução de borda
+  for (var gInit = 0; gInit < GHOST_LEVELS; gInit++) {
+    var gU = (gInit + 0.5) / GHOST_LEVELS;
+    ghostWeight.push(Math.pow(Math.sin(Math.PI * gU), 0.65));
+    ghostOpacity.push(0);
+    ghostPastX.push(0);
+    ghostGroups.push([]);
+    ghostSurrounds.push([]);
+    ghostMaterials.push([]);
+    ghostEdgeUniforms.push([]);
+  }
   var ghostMatCache = {};
+  /* dissolução de borda no shader: onde a superfície está de
+     raspão p/ a câmera (contorno da peça) o alfa cai, então o
+     contorno da cópia dissolve em vez de duplicar nítido */
+  function softenGhostMaterial(m, level) {
+    var uniforms = {
+      uGhostEdge: { value: 0 },
+      uGhostEdgeMix: { value: 0 }
+    };
+    m.userData.ghostUniforms = uniforms;
+    m.onBeforeCompile = function (shader) {
+      shader.uniforms.uGhostEdge = uniforms.uGhostEdge;
+      shader.uniforms.uGhostEdgeMix = uniforms.uGhostEdgeMix;
+      shader.fragmentShader =
+        "uniform float uGhostEdge;\nuniform float uGhostEdgeMix;\n" +
+        shader.fragmentShader.replace(
+          "#include <normal_fragment_maps>",
+          "#include <normal_fragment_maps>\n" +
+          "  { float ghostFacing = abs(dot(normalize(normal), " +
+          "normalize(vViewPosition)));\n" +
+          "    float ghostEdgeFade = pow(clamp(ghostFacing, 0.0, 1.0), " +
+          "uGhostEdge);\n" +
+          "    diffuseColor.a *= mix(1.0, ghostEdgeFade, uGhostEdgeMix); }");
+    };
+    m.customProgramCacheKey = function () { return "motion-ghost-soft"; };
+    ghostEdgeUniforms[level].push(uniforms);
+  }
   function ghostMaterialFor(src, level) {
     var key = src.uuid + "_" + level;
     var m = ghostMatCache[key];
@@ -2996,6 +3065,15 @@
       m.opacity = 0;
       m.depthWrite = false;
       m.depthTest = true;
+      if (src === nameMaterial) {
+        /* nome do rastro: textura borrada, sem alphaTest (as bordas
+           difusas das letras precisam passar) e metade da opacidade */
+        m.map = nameBlurTexture;
+        m.emissiveMap = nameBlurTexture;
+        m.alphaTest = 0;
+        m.userData.ghostOpacityFactor = 0.65;
+      }
+      softenGhostMaterial(m, level);
       ghostMatCache[key] = m;
       ghostMaterials[level].push(m);
     }
@@ -3089,47 +3167,56 @@
     /* força do desfoque: envelope da velocidade/grave (blurAmount,
        já suavizado na física) vezes o slider "Tremida do movimento" */
     var strength = blurSetting === 0 ? 0 : clamp01(blurAmount * 1.15);
-    /* grade grande: menos cópias (rastro curto + extremidades) */
-    var activeTrail = subCount > 12 ? 1 : subCount > 4 ? 2 : 4;
-    /* extremidades do curso nos últimos ~220 ms: é onde o cone
-       "mora" mais tempo na oscilação e o contorno duplica nos
-       vídeos reais */
-    var extMin = renderX, extMax = renderX;
-    for (var hi = 0; hi < histCount; hi++) {
-      var hIdx = (histHead - 1 - hi + 192) % 96;
-      if (histT[hIdx] < ghostClock - 0.22) break;
-      if (histX[hIdx] < extMin) extMin = histX[hIdx];
-      if (histX[hIdx] > extMax) extMax = histX[hIdx];
-    }
-    var extRange = clamp01((extMax - extMin - 0.05) / 0.20);
+    /* grade grande: amostras espaçadas, opacidade compensada p/
+       manter a massa do borrão sem multiplicar o custo */
+    var stride = subCount > 12 ? 3 : subCount > 4 ? 2 : 1;
+    /* janela do obturador: grave fraco = exposição curta e nítida,
+       grave forte = exposição longa e massa borrada */
+    var shutter = 0.045 + 0.130 * strength;
+    var amp = 0.130 * Math.pow(strength, 0.75) * stride;
     for (var level = 0; level < GHOST_LEVELS; level++) {
-      var isExtreme = level >= 4;
-      var past = isExtreme
-        ? (level === 4 ? extMin : extMax)
-        : ghostSample(ghostClock -
-            ghostLag[level] * (0.65 + 0.6 * strength));
+      var age = (level + 0.5) / GHOST_LEVELS;   // 0 novo, 1 cauda
+      var past = ghostSample(ghostClock - shutter * age);
       ghostPastX[level] = past;
-      /* sem deslocamento real não há borrão: quando a cópia coincide
-         com a posição atual ela some em vez de duplicar no mesmo lugar */
-      var disp = clamp01((Math.abs(past - renderX) - 0.008) / 0.055);
-      var target = (isExtreme || level < activeTrail)
-        ? ghostBaseOpacity[level] * Math.pow(strength, 0.7) * disp *
-          (isExtreme ? extRange : 1)
+      /* amostra colada na posição atual contribui pouco (a cópia
+         opaca já está lá); o borrão mora no deslocamento */
+      var disp = 0.35 + 0.65 *
+        clamp01((Math.abs(past - renderX) - 0.004) / 0.030);
+      var target = (level % stride === 0)
+        ? amp * ghostWeight[level] * disp
         : 0;
-      var tau = target > ghostOpacity[level] ? 0.035 : 0.10;
+      var tau = target > ghostOpacity[level] ? 0.045 : 0.12;
       ghostOpacity[level] += (target - ghostOpacity[level]) *
         (1 - Math.exp(-dt / tau));
-      if (ghostOpacity[level] < 0.004 && target < 0.004) {
+      if (ghostOpacity[level] < 0.003 && target < 0.003) {
         ghostOpacity[level] = 0;
       }
       var op = ghostOpacity[level];
       var mats = ghostMaterials[level];
-      for (var mi = 0; mi < mats.length; mi++) mats[mi].opacity = op;
-      var vis = op > 0.004;
+      for (var mi = 0; mi < mats.length; mi++) {
+        mats[mi].opacity = op *
+          (mats[mi].userData.ghostOpacityFactor || 1);
+      }
+      /* borda dissolve mais conforme a amostra envelhece e o
+         grave aperta; sem grave, sem dissolução (e sem fantasma) */
+      var edge = 0.35 + 2.4 * strength * (0.35 + 0.65 * age);
+      var edgeMix = 0.88 * strength;
+      var unis = ghostEdgeUniforms[level];
+      for (var ui = 0; ui < unis.length; ui++) {
+        unis[ui].uGhostEdge.value = edge;
+        unis[ui].uGhostEdgeMix.value = edgeMix;
+      }
+      var vis = op > 0.003;
+      /* expansão radial leve da cópia velha: o contorno espalha
+         como na longa exposição em vez de duplicar no mesmo raio */
+      var spread = 1 + (0.008 + 0.038 * age) * strength;
       var groups = ghostGroups[level];
       for (var gi = 0; gi < groups.length; gi++) {
         groups[gi].visible = vis;
-        if (vis) groups[gi].position.y = past;
+        if (vis) {
+          groups[gi].position.y = past;
+          groups[gi].scale.set(spread, 1, spread);
+        }
       }
       if (vis) {
         var surrounds = ghostSurrounds[level];
@@ -6835,7 +6922,7 @@
       var musicPlaying = radioOn && ((hasTrack && !audioEl.paused && !audioEl.ended && source !== "TUNER") || (source === "TUNER" && !stationPaused));
       var needsRender = lastRenderedX === null || renderX !== lastRenderedX ||
         Math.abs(v) > 0.001 || Math.abs(tremorV) > 0.01 ||
-        blurAmount > 0.01 || ghostOpacity[0] > 0.004 ||
+        blurAmount > 0.01 || ghostOpacity[GHOST_LEVELS >> 1] > 0.003 ||
         shakeAmp > 0 || musicPlaying || recording ||
         nameGhostMaterial.opacity !== lastNameGhostOpacity ||
         dragging || layoutDelta > 0.002 ||
