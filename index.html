@@ -1546,10 +1546,10 @@
   })();
 
   var hemi = new THREE.HemisphereLight(0xd8dce2, 0x0c0d10, 0.3);
-  hemi.layers.enable(1); hemi.layers.enable(2);
+  hemi.layers.enable(1); hemi.layers.enable(2); hemi.layers.enable(3);
   scene.add(hemi);
   var key = new THREE.DirectionalLight(0xfff1dd, 2.7);
-  key.layers.enable(1); key.layers.enable(2);
+  key.layers.enable(1); key.layers.enable(2); key.layers.enable(3);
   key.position.set(2.5, 7, 5);
   key.castShadow = true;
   key.shadow.mapSize.set(512, 512);
@@ -1560,11 +1560,11 @@
   key.shadow.radius = 2;
   scene.add(key);
   var rim = new THREE.DirectionalLight(0xa9c1e6, 0.95);
-  rim.layers.enable(1); rim.layers.enable(2);
+  rim.layers.enable(1); rim.layers.enable(2); rim.layers.enable(3);
   rim.position.set(-4.5, 2.5, -3.5);
   scene.add(rim);
   var fill = new THREE.DirectionalLight(0xffe9d6, 0.38);
-  fill.layers.enable(1); fill.layers.enable(2);
+  fill.layers.enable(1); fill.layers.enable(2); fill.layers.enable(3);
   fill.position.set(-3, 1.5, 5);
   scene.add(fill);
 
@@ -3615,6 +3615,7 @@
           if (!streamStation) return;
           streamState = "playing";
           streamFailCount = 0;
+          streamSeeking = false;
           streamLastTime = streamEl.currentTime;
           streamStallSince = 0;
           ramp(nTunerGain.gain, 0.004, false);
@@ -3691,6 +3692,7 @@
   ];
   var streamEl = null, streamStation = null, streamState = "off";
   var streamGen = 0, streamFailCount = 0, streamSuppressError = false;
+  var streamSeeking = false;   // BAND buscando: sem sinal pula mais rápido
   var streamLoadAt = 0, streamLastTime = 0, streamStallSince = 0;
   var streamWatchdog = null;
   function stationAt(freq) {
@@ -3747,7 +3749,8 @@
       streamWatchdog = setInterval(function () {
         if (!streamStation || !streamEl) return;
         var now = performance.now();
-        if (streamState === "loading" && now - streamLoadAt > 14000) {
+        if (streamState === "loading" &&
+            now - streamLoadAt > (streamSeeking ? 7000 : 14000)) {
           failStream();
           return;
         }
@@ -3773,6 +3776,7 @@
     unloadStream();
     if (streamFailCount >= FM_STATIONS.length) {
       streamFailCount = 0;
+      streamSeeking = false;
       stationPaused = true;
       setPlayingUI(false);
       toast(band, "SEM SINAL", "NENHUMA ESTAÇÃO");
@@ -3785,6 +3789,31 @@
     toast(band, "SEM SINAL · " + dead.name, next.freq.toFixed(1) + " " + next.name);
     refreshDisplay();
     updateTunerAudio(false);
+  }
+  /* BAND: pula direto p/ próxima rádio real disponível, ciclando as
+     presets. Se a escolhida estiver sem sinal, failStream segue p/
+     próxima com aviso no LCD (busca com timeout curto). */
+  function seekNextStation() {
+    var cur = currentStation();
+    var idx = cur ? FM_STATIONS.indexOf(cur) : -1;
+    if (idx < 0) {
+      idx = FM_STATIONS.length - 1;
+      for (var i = 0; i < FM_STATIONS.length; i++) {
+        if (FM_STATIONS[i].freq > freqFM + 0.15) { idx = i - 1; break; }
+      }
+    }
+    var next = FM_STATIONS[(idx + 1) % FM_STATIONS.length];
+    if (band === "AM") band = "FM1";
+    freqFM = next.freq;
+    streamFailCount = 0;
+    streamSeeking = true;
+    stationPaused = false;
+    if (source !== "TUNER") setSource("TUNER", true);
+    else updateTunerAudio(false);
+    setPlayingUI(true);
+    refreshDisplay();
+    toast("BAND · BUSCANDO", next.name,
+      next.freq.toFixed(1) + " MHz · " + next.genre);
   }
   function updateTunerAudio(instant) {
     if (!audioCtx || !nTunerGain) return;
@@ -4517,14 +4546,7 @@
       else closeMenu();
       return;
     }
-    if (source !== "TUNER") { setSource("TUNER"); return; }
-    band = cycleList(["FM1", "FM2", "AM"], band, 1);
-    stationPaused = false;
-    updateTunerAudio(false);
-    refreshDisplay();
-    toast("TUNER", band, band === "AM" ? freqAM + " kHz"
-      : currentStation() ? currentStation().name
-      : freqFM.toFixed(1) + " MHz");
+    seekNextStation();
   });
   document.getElementById("dispBtn").addEventListener("click", function () {
     if (!radioOn) { powerOn(); return; }
@@ -6567,14 +6589,25 @@
     ensureBlurTargets();
     var bt = blurTargets;
     var quad = blurQuadScene.getObjectByName("blurQuad");
-    /* cena em linear no alvo próprio */
+    /* cena em linear no alvo próprio, SEM o nome (camada 3): o nome é
+       claro e de alto contraste — acumulado, ele aparecia duplicado/
+       fantasma em duas posições no grave. Ele é redesenhado nítido no
+       fim, na posição atual, como a estrutura fixa. */
+    camera.layers.disable(3);
     renderer.setRenderTarget(bt.scene);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
+    camera.layers.enable(3);
     /* mistura com o quadro acumulado anterior */
+    /* decaimento CURTO de propósito: com tau longo o quadro atual
+       entrava com ~10-17% de peso e o cone virava um fantasma escuro
+       sobre o fundo preto (sub "preto" no grave, nome duplicado).
+       Tau ~40 ms no máximo mantém o borrão de movimento com o quadro
+       atual dominando (~1/3+), então o tom do sub no grave é o mesmo
+       do parado — nem preto, nem aceso. */
     var decay = blurWarm
-      ? Math.min(0.9, Math.exp(-dt / (0.010 + 0.082 * blurAmount)))
+      ? Math.min(0.68, Math.exp(-dt / (0.006 + 0.034 * blurAmount)))
       : 0;
     if (dragging) decay *= 0.3;   // girando a câmera, sem rastro da cena
     if (lastBlurCamPos) {
@@ -6624,6 +6657,9 @@
     renderer.render(scene, camera);
     scene.overrideMaterial = null;
     camera.layers.set(1);
+    renderer.render(scene, camera);
+    /* nome nítido na posição atual (fora da acumulação: sem fantasma) */
+    camera.layers.set(3);
     renderer.render(scene, camera);
     camera.layers.set(0);
     camera.layers.enable(1);
