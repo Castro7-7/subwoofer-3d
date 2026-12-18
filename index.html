@@ -1404,11 +1404,11 @@
        a energia amplificada; sem grave, tudo volta ao repouso */
     var drive = clamp01(driveLevel);
     var driveGate = clamp01(driveLevel * 3);
-    var tremorFreq = 19 + 9 * clamp01(bassBands.punch);   // Hz da tremida
+    var tremorFreq = 11 + 4 * clamp01(bassBands.punch);   // Hz da tremida
     for (var i = 0; i < subSteps; i++) {
       var tNow = bassClock + i * h;
       var centre = p.xMax * drive *
-        (0.34 + 0.30 * Math.sin(tNow * Math.PI * 2 * 11.5));
+        (0.40 + 0.16 * Math.sin(tNow * Math.PI * 2 * 7.5));
       /* suspensão progressiva + amortecimento dependente da velocidade */
       var ratio = Math.min(1.25, Math.abs(x) / p.xMax);
       var kEff = p.k * (1 + 2.4 * Math.pow(ratio, 4));
@@ -1429,15 +1429,15 @@
          grave sustentado (ruído determinístico) e pelas pancadas */
       var tK = Math.pow(Math.PI * 2 * tremorFreq, 2);
       var tC = 2 * 0.16 * Math.sqrt(tK);
-      var noise = Math.sin(tNow * 127.1) * 0.55 +
-                  Math.sin(tNow * 311.7 + 1.7) * 0.45;
+      var noise = Math.sin(tNow * 61.3) * 0.55 +
+                  Math.sin(tNow * 97.7 + 1.7) * 0.45;
       var tA = -tK * tremorX - tC * tremorV +
-               drive * drive * 950 * noise * (0.35 + 0.65 * bassAmp);
+               drive * drive * 520 * noise * (0.35 + 0.65 * bassAmp);
       tremorV += tA * h;
       tremorX += tremorV * h;
     }
     /* tremor nunca passa de uma fração do curso */
-    var tremorCap = p.xMax * 0.34;
+    var tremorCap = p.xMax * 0.20;
     if (tremorX > tremorCap) { tremorX = tremorCap; if (tremorV > 0) tremorV = 0; }
     if (tremorX < -tremorCap) { tremorX = -tremorCap; if (tremorV < 0) tremorV = 0; }
     renderX = x + tremorX;
@@ -1463,7 +1463,7 @@
       blurTarget = Math.max(blurTarget,
         blurSetting * 0.78 * clamp01((driveLevel - 0.4) / 0.6));
     }
-    var blurTau = blurTarget > blurAmount ? 0.006 : 0.075;
+    var blurTau = blurTarget > blurAmount ? 0.05 : 0.14;
     blurAmount += (blurTarget - blurAmount) * (1 - Math.exp(-dt / blurTau));
     if (blurAmount < 0.004 && blurTarget < 0.004) blurAmount = 0;
   }
@@ -1483,7 +1483,7 @@
   renderer.shadowMap.needsUpdate = true;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMappingExposure = 1.14;
   renderer.setClearColor(0x000000, 0);
   container.appendChild(renderer.domElement);
   /* contexto WebGL perdido (transição de tela cheia/resize em DPR
@@ -1538,7 +1538,7 @@
     } catch (e) { /* sem ambiente: as luzes da cena seguram */ }
   })();
 
-  var hemi = new THREE.HemisphereLight(0xd8dce2, 0x0c0d10, 0.3);
+  var hemi = new THREE.HemisphereLight(0xd8dce2, 0x14151a, 0.62);
   scene.add(hemi);
   var key = new THREE.DirectionalLight(0xfff1dd, 2.7);
   key.position.set(2.5, 7, 5);
@@ -1553,7 +1553,7 @@
   var rim = new THREE.DirectionalLight(0xa9c1e6, 0.95);
   rim.position.set(-4.5, 2.5, -3.5);
   scene.add(rim);
-  var fill = new THREE.DirectionalLight(0xffe9d6, 0.38);
+  var fill = new THREE.DirectionalLight(0xffe9d6, 0.72);
   fill.position.set(-3, 1.5, 5);
   scene.add(fill);
 
@@ -1795,12 +1795,12 @@
   var MAT = {
     /* borda de borracha: fosca, microtextura, reflexo suave (sem
        brilho de plástico) */
-    rubber:  new THREE.MeshStandardMaterial({ color: 0x1d1d1f, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.22 }),
+    rubber:  new THREE.MeshStandardMaterial({ color: 0x333336, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.55 }),
     /* cone de papel prensado/polipropileno: fibra visível, acetinado */
-    cone:    new THREE.MeshStandardMaterial({ color: 0x26241f, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.34 }),
-    gasket:  new THREE.MeshStandardMaterial({ color: 0x161617, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.14 }),
+    cone:    new THREE.MeshStandardMaterial({ color: 0x454037, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.62 }),
+    gasket:  new THREE.MeshStandardMaterial({ color: 0x2b2b2d, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.38 }),
     /* cesta de aço com pintura eletrostática fosca */
-    basket:  new THREE.MeshStandardMaterial({ color: 0x2b2b2d, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.14, envMapIntensity: 0.55 }),
+    basket:  new THREE.MeshStandardMaterial({ color: 0x3d3d40, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.14, envMapIntensity: 0.55 }),
     /* ímã de ferrite: anel escuro fosco, levemente quente, granulado */
     magnet:  new THREE.MeshStandardMaterial({ color: 0x38322c, map: ferriteTex.map, roughnessMap: ferriteTex.rough, roughness: 1.0, metalness: 0.05, bumpMap: ferriteTex.bump, bumpScale: 0.28, envMapIntensity: 0.26 }),
     /* placas polares de aço zincado escovado */
@@ -2669,8 +2669,8 @@
   function updateNameTremble() {
     var strength = blurSetting === 0 ? 0 : clamp01(blurAmount);
     if (dragging) strength *= 0.35;
-    var phase = bassClock * Math.PI * 2 * 23 + shakePhase * 0.35;
-    var amp = 0.0045 * strength;
+    var phase = bassClock * Math.PI * 2 * 11 + shakePhase * 0.18;
+    var amp = 0.0032 * strength;
     for (var i = 0; i < nameLabels.length; i++) {
       nameLabels[i].position.x = Math.sin(phase + i * 0.7) * amp;
       nameLabels[i].position.z = Math.cos(phase * 1.31 + i) * amp * 0.7;
@@ -2682,9 +2682,9 @@
       nameGhosts[j].position.y = 0.003 + 0.004 * strength;
       nameGhosts[j].position.z =
         Math.cos(phase * 1.07 + 0.6 + j) * ghostAmp * 0.65;
-      nameGhosts[j].visible = strength > 0.01 && nameMaterial.visible;
+      nameGhosts[j].visible = false;
     }
-    nameGhostMaterial.opacity = 0.30 * strength;
+    nameGhostMaterial.opacity = 0;
   }
 
   function hexRgb(hex) {
@@ -6543,7 +6543,7 @@
       }
       deformFrame++;
       if (Math.abs(renderX - lastDeformed) > 0.0006) {
-        currentDeform(renderX, deformFrame % 2 === 0);
+        currentDeform(renderX, true);
         lastDeformed = renderX;
       }
 
@@ -6607,7 +6607,7 @@
          de prender a tela na grade de 30 fps da gravação */
       if (needsRender || recording) {
         /* sombra a cada 3 quadros: custo invisível cede, não o sub */
-        if (subCount <= 8 && deformFrame % 6 === 0 &&
+        if (subCount <= 8 &&
             (Math.abs(renderX) > 0.001 || layoutDelta > 0.002)) {
           renderer.shadowMap.needsUpdate = true;
         }
