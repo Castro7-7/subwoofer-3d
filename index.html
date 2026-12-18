@@ -1018,10 +1018,11 @@
   </div>
   <input id="motionBlur" class="ctl-slider" type="range" min="0" max="150" step="5" value="100"
          aria-label="Tremida do movimento do cone e do nome">
-  <div class="ends"><span>Nítido</span><span>Tremida</span></div>
+  <div class="ends"><span>Nítido</span><span>Desfoque</span></div>
   <p>Mole excursiona mais; pancada seca sobe e volta rápido, sem balanço.
      A tremida segue a velocidade do cone: grave forte vibra a parte de
-     cima e o nome, fraco volta nítido. Tudo vale na hora.</p>
+     cima e o nome com desfoque de movimento (o contorno duplica, como
+     foto de quem passa correndo), fraco volta nítido. Tudo vale na hora.</p>
 </section>
 
 <section id="editPanel" class="sheet" aria-label="Modo edição: variação, nome e grade de subs">
@@ -2695,10 +2696,18 @@
   function collectNameLabels() {
     nameLabels = [];
     nameGhosts = [];
+    ghostGroups = [[], [], [], [], [], []];
+    ghostSurrounds = [[], [], [], [], [], []];
     if (typeof gridGroup === "undefined" || !gridGroup) return;
     gridGroup.traverse(function (o) {
       if (o.name === "nameLabel") nameLabels.push(o);
       else if (o.name === "nameGhost") nameGhosts.push(o);
+      else if (o.name.length === 12 &&
+          o.name.indexOf("motionGhost") === 0) {
+        ghostGroups[parseInt(o.name.charAt(11), 10)].push(o);
+      } else if (o.name.indexOf("motionGhostSurround") === 0) {
+        ghostSurrounds[parseInt(o.name.charAt(19), 10)].push(o);
+      }
     });
   }
   function updateNameTremble() {
@@ -2947,6 +2956,190 @@
   var currentVariant = "classico";
   var currentDeform = deformClassic;
 
+  /* ================= desfoque de movimento na própria cena =================
+     Foto de longa exposição: a parte móvel (cone, calota, borda e
+     nome) ganha cópias fantasmas translúcidas nas posições que ela
+     ocupou nos últimos ~16-80 ms, mais duas cópias nas extremidades
+     do curso recente (topo e fundo da excursão) — como nos vídeos
+     reais de sub tremendo forte, onde o cone/calota viram massa
+     borrada com o contorno duplicado nas extremidades, o nome/logo
+     aparece fantasma duplicado e a borda rola e borra junto,
+     enquanto cesta/ímã/estrutura fixa permanecem nítidos.
+     Quanto maior a velocidade/grave,
+     maior o espaçamento entre as cópias e a opacidade — a tremida
+     chega a duplicar o contorno, igual na vida real. Parado ou com
+     grave fraco, some e volta nítido.
+     Sem pós-processamento e sem alvo intermediário (isso piscava
+     preto no Redmi): é geometria normal no passe único, com a mesma
+     luz/material da peça atual, depthWrite desligado e depthTest
+     ligado — o fantasma nunca escurece a cena, nunca vaza por cima
+     da estrutura fixa (ímã/cobre/cesta) nem do cone atual, e a cópia
+     atual opaca e nítida fica sempre por cima. Opacidade segue um
+     envelope suavizado (ataque ~35 ms, queda ~100 ms), sem
+     alternância quadro a quadro. Geometria e materiais são
+     compartilhados entre clones; em grade grande o nº de cópias cai. */
+  var GHOST_LEVELS = 6;   // 4 de rastro + extremidade inferior/superior
+  var ghostLag = [0.016, 0.034, 0.055, 0.080, 0, 0];
+  var ghostBaseOpacity = [0.42, 0.34, 0.25, 0.16, 0.32, 0.32];
+  var ghostOpacity = [0, 0, 0, 0, 0, 0];
+  var ghostPastX = [0, 0, 0, 0, 0, 0];
+  var ghostGroups = [[], [], [], [], [], []];    // grupos na grade atual
+  var ghostSurrounds = [[], [], [], [], [], []];
+  var ghostMaterials = [[], [], [], [], [], []]; // materiais por nível
+  var ghostMatCache = {};
+  function ghostMaterialFor(src, level) {
+    var key = src.uuid + "_" + level;
+    var m = ghostMatCache[key];
+    if (!m) {
+      m = src.clone();
+      m.transparent = true;
+      m.opacity = 0;
+      m.depthWrite = false;
+      m.depthTest = true;
+      ghostMatCache[key] = m;
+      ghostMaterials[level].push(m);
+    }
+    return m;
+  }
+  function buildMotionGhosts(template) {
+    var mv = null, surroundMesh = null;
+    template.traverse(function (o) {
+      if (o.name === "moving") mv = o;
+      else if (o.name === "surround") surroundMesh = o;
+    });
+    if (!mv) return;
+    function cloneMoving(src, level) {
+      if (src.name === "nameGhost") return null;
+      var c;
+      if (src.isMesh) {
+        c = new THREE.Mesh(src.geometry,
+          ghostMaterialFor(src.material, level));
+        c.name = src.name === "nameLabel"
+          ? "motionGhostName" : "motionGhostMesh";
+        c.castShadow = false;
+        c.receiveShadow = false;
+        c.renderOrder = 1;
+      } else {
+        c = new THREE.Group();
+        c.name = "motionGhostPart";
+      }
+      c.position.copy(src.position);
+      c.rotation.copy(src.rotation);
+      c.scale.copy(src.scale);
+      for (var i = 0; i < src.children.length; i++) {
+        var child = cloneMoving(src.children[i], level);
+        if (child) c.add(child);
+      }
+      return c;
+    }
+    for (var level = 0; level < GHOST_LEVELS; level++) {
+      var g = new THREE.Group();
+      g.name = "motionGhost" + level;
+      g.visible = false;
+      for (var i = 0; i < mv.children.length; i++) {
+        var part = cloneMoving(mv.children[i], level);
+        if (part) g.add(part);
+      }
+      if (surroundMesh) {
+        /* a geometria da borda já está deformada p/ a excursão atual;
+           o deslocamento local -renderX (em updateMotionBlur) faz a
+           borda interna do fantasma cair na posição passada */
+        var sg = new THREE.Mesh(surroundMesh.geometry,
+          ghostMaterialFor(surroundMesh.material, level));
+        sg.name = "motionGhostSurround" + level;
+        sg.castShadow = false;
+        sg.receiveShadow = false;
+        sg.renderOrder = 1;
+        g.add(sg);
+      }
+      template.add(g);
+    }
+  }
+  Object.keys(VARIANTS).forEach(function (k) {
+    buildMotionGhosts(VARIANTS[k].template);
+  });
+
+  /* histórico curto da excursão desenhada (anel pré-alocado, sem
+     alocação por quadro) p/ amostrar as posições passadas */
+  var ghostClock = 0;
+  var histT = new Float32Array(96);
+  var histX = new Float32Array(96);
+  var histHead = 0, histCount = 0;
+  function ghostSample(t) {
+    if (!histCount) return renderX;
+    var newerT = null, newerX = renderX;
+    for (var i = 0; i < histCount; i++) {
+      var idx = (histHead - 1 - i + 192) % 96;
+      var tt = histT[idx];
+      if (tt <= t) {
+        if (newerT === null || newerT === tt) return histX[idx];
+        var f = (t - tt) / (newerT - tt);
+        return histX[idx] + (newerX - histX[idx]) * f;
+      }
+      newerT = tt; newerX = histX[idx];
+    }
+    return histX[(histHead - histCount + 192) % 96];
+  }
+  function updateMotionBlur(dt) {
+    ghostClock += dt;
+    histT[histHead] = ghostClock;
+    histX[histHead] = renderX;
+    histHead = (histHead + 1) % 96;
+    if (histCount < 96) histCount++;
+    /* força do desfoque: envelope da velocidade/grave (blurAmount,
+       já suavizado na física) vezes o slider "Tremida do movimento" */
+    var strength = blurSetting === 0 ? 0 : clamp01(blurAmount * 1.15);
+    /* grade grande: menos cópias (rastro curto + extremidades) */
+    var activeTrail = subCount > 12 ? 1 : subCount > 4 ? 2 : 4;
+    /* extremidades do curso nos últimos ~220 ms: é onde o cone
+       "mora" mais tempo na oscilação e o contorno duplica nos
+       vídeos reais */
+    var extMin = renderX, extMax = renderX;
+    for (var hi = 0; hi < histCount; hi++) {
+      var hIdx = (histHead - 1 - hi + 192) % 96;
+      if (histT[hIdx] < ghostClock - 0.22) break;
+      if (histX[hIdx] < extMin) extMin = histX[hIdx];
+      if (histX[hIdx] > extMax) extMax = histX[hIdx];
+    }
+    var extRange = clamp01((extMax - extMin - 0.05) / 0.20);
+    for (var level = 0; level < GHOST_LEVELS; level++) {
+      var isExtreme = level >= 4;
+      var past = isExtreme
+        ? (level === 4 ? extMin : extMax)
+        : ghostSample(ghostClock -
+            ghostLag[level] * (0.65 + 0.6 * strength));
+      ghostPastX[level] = past;
+      /* sem deslocamento real não há borrão: quando a cópia coincide
+         com a posição atual ela some em vez de duplicar no mesmo lugar */
+      var disp = clamp01((Math.abs(past - renderX) - 0.008) / 0.055);
+      var target = (isExtreme || level < activeTrail)
+        ? ghostBaseOpacity[level] * Math.pow(strength, 0.7) * disp *
+          (isExtreme ? extRange : 1)
+        : 0;
+      var tau = target > ghostOpacity[level] ? 0.035 : 0.10;
+      ghostOpacity[level] += (target - ghostOpacity[level]) *
+        (1 - Math.exp(-dt / tau));
+      if (ghostOpacity[level] < 0.004 && target < 0.004) {
+        ghostOpacity[level] = 0;
+      }
+      var op = ghostOpacity[level];
+      var mats = ghostMaterials[level];
+      for (var mi = 0; mi < mats.length; mi++) mats[mi].opacity = op;
+      var vis = op > 0.004;
+      var groups = ghostGroups[level];
+      for (var gi = 0; gi < groups.length; gi++) {
+        groups[gi].visible = vis;
+        if (vis) groups[gi].position.y = past;
+      }
+      if (vis) {
+        var surrounds = ghostSurrounds[level];
+        for (var si = 0; si < surrounds.length; si++) {
+          surrounds[si].position.y = -renderX;
+        }
+      }
+    }
+  }
+
   /* ================= grade de subs =================
      O sub montado acima é o molde. Cada cópia compartilha geometrias e
      materiais (a borda é uma geometria só: deformar uma vez move todas),
@@ -3105,7 +3298,8 @@
       subs[i].inner.traverse(function (o) {
         if (o.name === "detail") o.visible = !hideDetail;
         if (o.name === "spoke") o.visible = !hideSpokes;
-        if (o.isMesh && o.name !== "nameLabel" && o.name !== "nameGhost") o.castShadow = shadowsOn;
+        if (o.isMesh && o.name !== "nameLabel" && o.name !== "nameGhost" &&
+            o.name.indexOf("motionGhost") !== 0) o.castShadow = shadowsOn;
       });
     }
     var ext = Math.max(g.cols, g.rows) * GRID_SPACING / 2 + 5;
@@ -6397,6 +6591,15 @@
     get sustainAmp() { return sustainAmp; },
     get shake() { return shakeAmp; },
     get blurAmount() { return blurAmount; },
+    get ghostOpacity() { return ghostOpacity.slice(); },
+    get ghostPastX() { return ghostPastX.slice(); },
+    get ghostVisible() {
+      var n = 0;
+      for (var i = 0; i < GHOST_LEVELS; i++) {
+        if (ghostGroups[i].length && ghostGroups[i][0].visible) n++;
+      }
+      return n;
+    },
     get blurSetting() { return blurSetting; },
     get qualityScale() { return qualityScale; },
     get bassTriggers() { return bassTriggers; },
@@ -6569,6 +6772,7 @@
 
       stepPhysics(dt);
       updateNameTremble();
+      updateMotionBlur(dt);
 
       /* cone/calota transladam e a borda (geometria compartilhada) deforma
          uma vez pra grade inteira, rolando, com a externa colada no aro.
@@ -6631,7 +6835,8 @@
       var musicPlaying = radioOn && ((hasTrack && !audioEl.paused && !audioEl.ended && source !== "TUNER") || (source === "TUNER" && !stationPaused));
       var needsRender = lastRenderedX === null || renderX !== lastRenderedX ||
         Math.abs(v) > 0.001 || Math.abs(tremorV) > 0.01 ||
-        blurAmount > 0.01 || shakeAmp > 0 || musicPlaying || recording ||
+        blurAmount > 0.01 || ghostOpacity[0] > 0.004 ||
+        shakeAmp > 0 || musicPlaying || recording ||
         nameGhostMaterial.opacity !== lastNameGhostOpacity ||
         dragging || layoutDelta > 0.002 ||
         Math.abs(targetDist - camDist) > 0.01 ||
