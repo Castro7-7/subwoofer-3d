@@ -3599,6 +3599,38 @@
       noise.start();
       nStationGain = audioCtx.createGain(); nStationGain.gain.value = 0.85;
       nStationGain.connect(nInput);
+      /* estações reais do FM: elemento próprio com CORS liberado,
+         entrando na MESMA cadeia do Pioneer (EQ/Bass Boost/sub) e
+         no analisador — o grave da rádio excursiona o sub. Sem CORS
+         o navegador nem toca com crossOrigin, então só entram
+         estações testadas com Access-Control-Allow-Origin. */
+      if (!streamEl) {
+        streamEl = new Audio();
+        streamEl.crossOrigin = "anonymous";
+        streamEl.preload = "none";
+        streamEl.playsInline = true;
+        var streamSrc = audioCtx.createMediaElementSource(streamEl);
+        streamSrc.connect(nStationGain);
+        streamEl.addEventListener("playing", function () {
+          if (!streamStation) return;
+          streamState = "playing";
+          streamFailCount = 0;
+          streamLastTime = streamEl.currentTime;
+          streamStallSince = 0;
+          ramp(nTunerGain.gain, 0.004, false);
+          setPlayingUI(true);
+          refreshDisplay();
+        });
+        streamEl.addEventListener("waiting", function () {
+          if (streamStation && streamState === "playing") {
+            streamState = "loading";
+            refreshDisplay();
+          }
+        });
+        streamEl.addEventListener("error", function () {
+          if (streamStation && !streamSuppressError) failStream();
+        });
+      }
 
       applyAudio(true);
       if (audioCtx.state === "suspended") audioCtx.resume();
@@ -3640,74 +3672,135 @@
       Math.pow(volume / 62, 1.7) * 1.05, instant);
     updateTunerAudio(instant);
   }
-  var STATIONS = [91.1, 98.5, 104.7, 107.9];
-  function nearStation() {
-    if (band === "AM") return false;
-    for (var i = 0; i < STATIONS.length; i++) {
-      if (Math.abs(freqFM - STATIONS[i]) < 0.15) return true;
+  /* Presets reais do FM (streams públicos testados em 2026-12-18:
+     HTTPS, tocando MP3/AAC e com CORS liberado p/ o analisador).
+     Funk/dance p/ Saveiro e som automotivo + bass de verdade. */
+  var FM_STATIONS = [
+    { freq: 91.1, name: "FURACÃO 2000", genre: "FUNK", gain: 0.8,
+      url: "https://servidor24-1.brlogic.com:7516/live" },
+    { freq: 98.5, name: "DANCE ANOS 2000", genre: "DANCE", gain: 0.9,
+      url: "https://cloud1.cdnseguro.com:2190/;" },
+    { freq: 101.7, name: "ENERGIA DANCE", genre: "DANCE", gain: 1.0,
+      url: "https://s05.w3bserver.com:20025/;" },
+    { freq: 104.7, name: "MGT DANCE HITS", genre: "DANCE", gain: 1.0,
+      url: "https://cast.mgtradio.net/radio/8080/aac" },
+    { freq: 106.3, name: "POOL FM", genre: "ELETRÔNICA", gain: 0.8,
+      url: "https://radios.poolwebwork.com.br/8010/stream" },
+    { freq: 107.9, name: "DUB STEP BEYOND", genre: "BASS · SOMAFM", gain: 0.9,
+      url: "https://ice1.somafm.com/dubstep-128-mp3" }
+  ];
+  var streamEl = null, streamStation = null, streamState = "off";
+  var streamGen = 0, streamFailCount = 0, streamSuppressError = false;
+  var streamLoadAt = 0, streamLastTime = 0, streamStallSince = 0;
+  var streamWatchdog = null;
+  function stationAt(freq) {
+    for (var i = 0; i < FM_STATIONS.length; i++) {
+      if (Math.abs(freq - FM_STATIONS[i].freq) < 0.15) return FM_STATIONS[i];
     }
-    return false;
+    return null;
+  }
+  function currentStation() {
+    return band === "AM" ? null : stationAt(freqFM);
+  }
+  function nearStation() { return !!currentStation(); }
+  function unloadStream() {
+    streamGen++;
+    streamStation = null;
+    streamState = "off";
+    if (streamWatchdog) { clearInterval(streamWatchdog); streamWatchdog = null; }
+    if (streamEl) {
+      streamSuppressError = true;
+      try { streamEl.pause(); } catch (e) {}
+      streamEl.removeAttribute("src");
+      try { streamEl.load(); } catch (e) {}
+      streamSuppressError = false;
+    }
+  }
+  function loadStream(st) {
+    if (!streamEl) return;
+    var gen = ++streamGen;
+    streamStation = st;
+    streamState = "loading";
+    streamLoadAt = performance.now();
+    streamLastTime = 0;
+    streamStallSince = 0;
+    ramp(nStationGain.gain, st.gain || 0.85, false);
+    /* estática curta de sintonia enquanto o stream entra */
+    ramp(nTunerGain.gain, 0.045, false);
+    streamSuppressError = true;
+    streamEl.src = st.url;
+    streamSuppressError = false;
+    var pr = streamEl.play();
+    if (pr && pr.catch) pr.catch(function (err) {
+      if (gen !== streamGen) return;
+      if (err && err.name === "NotAllowedError") {
+        /* sem gesto do usuário o Chrome segura: não é falha da
+           estação, é só tocar PLAY */
+        streamState = "blocked";
+        stationPaused = true;
+        setPlayingUI(false);
+        toast(band, "TOQUE PLAY", st.name);
+        refreshDisplay();
+      } else failStream();
+    });
+    if (!streamWatchdog) {
+      streamWatchdog = setInterval(function () {
+        if (!streamStation || !streamEl) return;
+        var now = performance.now();
+        if (streamState === "loading" && now - streamLoadAt > 14000) {
+          failStream();
+          return;
+        }
+        if (streamState === "playing") {
+          if (Math.abs(streamEl.currentTime - streamLastTime) > 0.05) {
+            streamLastTime = streamEl.currentTime;
+            streamStallSince = 0;
+          } else {
+            if (!streamStallSince) streamStallSince = now;
+            else if (now - streamStallSince > 9000) failStream();
+          }
+        }
+      }, 1000);
+    }
+    refreshDisplay();
+  }
+  /* estação caiu/sem sinal: avisa no LCD e pula p/ próxima preset;
+     se todas caírem, para sem ficar em loop */
+  function failStream() {
+    if (!streamStation) return;
+    var dead = streamStation;
+    streamFailCount++;
+    unloadStream();
+    if (streamFailCount >= FM_STATIONS.length) {
+      streamFailCount = 0;
+      stationPaused = true;
+      setPlayingUI(false);
+      toast(band, "SEM SINAL", "NENHUMA ESTAÇÃO");
+      refreshDisplay();
+      return;
+    }
+    var idx = FM_STATIONS.indexOf(dead);
+    var next = FM_STATIONS[(idx + 1) % FM_STATIONS.length];
+    freqFM = next.freq;
+    toast(band, "SEM SINAL · " + dead.name, next.freq.toFixed(1) + " " + next.name);
+    refreshDisplay();
+    updateTunerAudio(false);
   }
   function updateTunerAudio(instant) {
     if (!audioCtx || !nTunerGain) return;
     var tunerOn = radioOn && source === "TUNER" && !stationPaused;
-    var near = nearStation();
-    ramp(nTunerGain.gain, tunerOn ? (near ? 0.006 : band === "AM" ? 0.055 : 0.04) : 0, instant);
+    var st = tunerOn ? currentStation() : null;
     ramp(nTunerFilter.frequency, band === "AM" ? 850 : 1600 + (freqFM - 98) * 18, instant);
-    if (tunerOn && near) startStation(); else stopStation();
-  }
-  /* estação FM sintetizada: batida original gerada na hora (kick + baixo),
-     entra pela mesma cadeia do rádio e faz o sub trabalhar */
-  var stationTimer = null, stationStep = 0, stationNextTime = 0;
-  function startStation() {
-    if (stationTimer || !audioCtx) return;
-    stationStep = 0;
-    stationNextTime = audioCtx.currentTime + 0.06;
-    stationTimer = setInterval(scheduleStation, 90);
-    scheduleStation();
-  }
-  function stopStation() {
-    if (stationTimer) { clearInterval(stationTimer); stationTimer = null; }
-  }
-  function scheduleStation() {
-    if (!audioCtx) return;
-    var spb = 60 / 126 / 4;               // semicolcheia a 126 bpm
-    var bassNotes = [55, 55, 65.41, 49];  // A1 A1 C2 G1 por compasso
-    while (stationNextTime < audioCtx.currentTime + 0.2) {
-      var t = stationNextTime, s = stationStep % 16, bar = Math.floor(stationStep / 16) % 4;
-      if (s % 4 === 0 || s === 14) {      // kick
-        var ko = audioCtx.createOscillator(), kg = audioCtx.createGain();
-        ko.type = "sine";
-        ko.frequency.setValueAtTime(150, t);
-        ko.frequency.exponentialRampToValueAtTime(42, t + 0.11);
-        kg.gain.setValueAtTime(0.95, t);
-        kg.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-        ko.connect(kg); kg.connect(nStationGain);
-        ko.start(t); ko.stop(t + 0.26);
-      }
-      if (s % 2 === 0) {                  // baixo sustentado
-        var bo = audioCtx.createOscillator(), bf = audioCtx.createBiquadFilter(),
-            bg = audioCtx.createGain();
-        bo.type = "sawtooth"; bo.frequency.value = bassNotes[bar];
-        bf.type = "lowpass"; bf.frequency.value = 320;
-        bg.gain.setValueAtTime(0.0001, t);
-        bg.gain.exponentialRampToValueAtTime(0.34, t + 0.02);
-        bg.gain.exponentialRampToValueAtTime(0.001, t + spb * 1.9);
-        bo.connect(bf); bf.connect(bg); bg.connect(nStationGain);
-        bo.start(t); bo.stop(t + spb * 2);
-      }
-      if (s % 4 === 2) {                  // chimbal
-        var ho = audioCtx.createOscillator(), hf = audioCtx.createBiquadFilter(),
-            hg = audioCtx.createGain();
-        ho.type = "square"; ho.frequency.value = 8200;
-        hf.type = "highpass"; hf.frequency.value = 7000;
-        hg.gain.setValueAtTime(0.05, t);
-        hg.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
-        ho.connect(hf); hf.connect(hg); hg.connect(nStationGain);
-        ho.start(t); ho.stop(t + 0.06);
-      }
-      stationStep++;
-      stationNextTime += spb;
+    if (!st) {
+      if (streamStation) unloadStream();
+      ramp(nTunerGain.gain, tunerOn ? (band === "AM" ? 0.055 : 0.04) : 0, instant);
+      return;
+    }
+    if (streamStation !== st || streamState === "off" ||
+        streamState === "blocked") {
+      loadStream(st);
+    } else {
+      ramp(nTunerGain.gain, streamState === "playing" ? 0.004 : 0.045, instant);
     }
   }
 
@@ -3920,10 +4013,16 @@
   function refreshDisplay() {
     el.lcdSrc.textContent = sourceLabel();
     if (source === "TUNER") {
-      el.lcdTrk.textContent = nearStation() ? "ST" : "";
-      setTitle(band === "AM" ? freqAM + " kHz" : freqFM.toFixed(1) + " MHz");
+      var stNow = currentStation();
+      el.lcdTrk.textContent = stNow
+        ? "P" + (FM_STATIONS.indexOf(stNow) + 1) : "";
+      setTitle(band === "AM" ? freqAM + " kHz"
+        : stNow ? stNow.name + " · " + freqFM.toFixed(1) + " MHz"
+        : freqFM.toFixed(1) + " MHz");
       el.lcdElapsed.textContent = band;
-      el.lcdTotal.textContent = nearStation() ? "STEREO" : "MONO";
+      el.lcdTotal.textContent = !stNow ? "MONO"
+        : streamState === "loading" ? "SINTONIZANDO"
+        : streamState === "playing" ? "STEREO" : stNow.genre;
       el.lcdFill.style.width = ((band === "AM"
         ? (freqAM - 530) / 1180 : (freqFM - 87.5) / 20.5) * 100) + "%";
     } else if (hasTrack && playlist[trackIndex]) {
@@ -4007,7 +4106,9 @@
       updateTunerAudio(false);
       setPlayingUI(!stationPaused);
       toast(band, stationPaused ? "PAUSE" : "PLAY",
-        band === "AM" ? freqAM + " kHz" : freqFM.toFixed(1) + " MHz");
+        band === "AM" ? freqAM + " kHz"
+        : currentStation() ? currentStation().name
+        : freqFM.toFixed(1) + " MHz");
       return;
     }
     if (!hasTrack) { fileInput.click(); return; }
@@ -4032,6 +4133,10 @@
       stationPaused = false;
       updateTunerAudio(false);
       refreshDisplay();
+      if (currentStation()) {
+        toast(band, currentStation().name,
+          freqFM.toFixed(1) + " MHz · " + currentStation().genre);
+      }
       return;
     }
     if (!hasTrack) { fileInput.click(); return; }
@@ -4117,14 +4222,15 @@
     setPlayingUI(source === "TUNER" ? true : hasTrack && !audioEl.paused);
     refreshDisplay();
     if (!silent) toast("SOURCE", sourceLabel(),
-      source === "TUNER" ? (band === "AM" ? freqAM + " kHz" : freqFM.toFixed(1) + " MHz")
+      source === "TUNER" ? (band === "AM" ? freqAM + " kHz"
+        : currentStation() ? currentStation().name
+        : freqFM.toFixed(1) + " MHz")
       : hasTrack ? playlist[trackIndex].name : "NO DEVICE");
   }
   function powerOff() {
     radioOn = false;
     wasPlaying = hasTrack && !audioEl.paused;
     if (hasTrack) audioEl.pause();
-    stopStation();
     menuOpen = false; menuEditing = false;
     radioEl.classList.add("off");
     el.playlist.classList.remove("show");
@@ -4416,7 +4522,9 @@
     stationPaused = false;
     updateTunerAudio(false);
     refreshDisplay();
-    toast("TUNER", band, band === "AM" ? freqAM + " kHz" : freqFM.toFixed(1) + " MHz");
+    toast("TUNER", band, band === "AM" ? freqAM + " kHz"
+      : currentStation() ? currentStation().name
+      : freqFM.toFixed(1) + " MHz");
   });
   document.getElementById("dispBtn").addEventListener("click", function () {
     if (!radioOn) { powerOn(); return; }
@@ -5156,7 +5264,8 @@
       ctx.fillStyle = "#bdf1ff"; ctx.font = "800 13px Arial";
       ctx.fillText(sourceLabel(), lx + 11, ly + 19);
       ctx.fillStyle = "#3fd9ff";
-      var trk = source === "TUNER" ? (nearStation() ? "ST" : "")
+      var trk = source === "TUNER"
+        ? (currentStation() ? "P" + (FM_STATIONS.indexOf(currentStation()) + 1) : "")
         : hasTrack ? (trackIndex + 1) + "/" + playlist.length : "";
       ctx.fillText(trk, lx + 92, ly + 19);
       ctx.textAlign = "right";
@@ -5165,7 +5274,10 @@
       ctx.textAlign = "left";
       /* título (rola se for longo) */
       var title = source === "TUNER"
-        ? (band === "AM" ? freqAM + " kHz" : freqFM.toFixed(1) + " MHz")
+        ? (band === "AM" ? freqAM + " kHz"
+          : currentStation()
+            ? currentStation().name + " · " + freqFM.toFixed(1) + " MHz"
+            : freqFM.toFixed(1) + " MHz")
         : hasTrack && playlist[trackIndex] ? playlist[trackIndex].name
         : "NO DEVICE";
       ctx.fillStyle = "#8fe9ff"; ctx.font = "700 26px Arial";
@@ -5197,7 +5309,10 @@
       ctx.fillText(playing ? "▶" : hasTrack ? "❚❚" : "■", lx + 11, ly + 79);
       ctx.fillStyle = "#3fd9ff"; ctx.font = "800 14px Arial";
       var elapsed = source === "TUNER" ? band : fmtPioneer(audioEl.currentTime);
-      var total = source === "TUNER" ? (nearStation() ? "STEREO" : "MONO")
+      var total = source === "TUNER"
+        ? (!currentStation() ? "MONO"
+          : streamState === "loading" ? "SINTONIZANDO"
+          : streamState === "playing" ? "STEREO" : currentStation().genre)
         : fmtPioneer(audioEl.duration);
       ctx.fillText(elapsed, lx + 32, ly + 79);
       ctx.textAlign = "right";
@@ -5543,7 +5658,6 @@
     recNextFrameAt = recStartedAt + 1000 / 30;
     /* caminho confirmado e gravando: agora a música recomeça do começo */
     if (source === "TUNER") {
-      stationStep = 0;
       stationPaused = false;
       updateTunerAudio(false);
       setPlayingUI(true);
@@ -6163,7 +6277,6 @@
       recZoomFrom = 0; recZoomTo = 0;
     }
     if (source === "TUNER") {
-      stationStep = 0;
       stationPaused = false;
       updateTunerAudio(false);
       setPlayingUI(true);
@@ -6246,6 +6359,11 @@
       return {
         on: radioOn, source: source, band: band,
         freqFM: freqFM, freqAM: freqAM, volume: volume, muted: muted,
+        station: currentStation() ? currentStation().name : null,
+        stationState: streamState,
+        stations: FM_STATIONS.map(function (st) {
+          return st.freq + " " + st.name;
+        }),
         eqPreset: eqPreset, eqBands: eqBands.slice(), bassBoost: bassBoost,
         loudness: loudness, subMode: subMode, subCutoff: subCutoff,
         subLevel: subLevel, hpf: hpfCutoff, balance: balance, fader: fader,
