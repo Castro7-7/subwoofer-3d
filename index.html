@@ -992,31 +992,31 @@
     <button id="closeBtn" class="close-btn" aria-label="Fechar ajustes">✕</button>
   </div>
   <div class="value-row">
-    <span class="ctl-label">Moleza <span class="word" id="molezaWord">Mole</span></span>
-    <span class="ctl-val" id="molezaVal">55%</span>
+    <span class="ctl-label">Moleza <span class="word" id="molezaWord">Bem mole</span></span>
+    <span class="ctl-val" id="molezaVal">66%</span>
   </div>
-  <input id="moleza" class="ctl-slider" type="range" min="0" max="100" step="1" value="55"
+  <input id="moleza" class="ctl-slider" type="range" min="0" max="100" step="1" value="66"
          aria-label="Moleza do sub">
   <div class="ends"><span>Duro</span><span>Mole</span></div>
   <div class="value-row">
-    <span class="ctl-label">Secura da pancada <span class="word" id="securaWord">Seca</span></span>
-    <span class="ctl-val" id="securaVal">72%</span>
+    <span class="ctl-label">Secura da pancada <span class="word" id="securaWord">Bem seca</span></span>
+    <span class="ctl-val" id="securaVal">100%</span>
   </div>
-  <input id="secura" class="ctl-slider" type="range" min="0" max="100" step="1" value="72"
+  <input id="secura" class="ctl-slider" type="range" min="0" max="100" step="1" value="100"
          aria-label="Secura da pancada do sub">
   <div class="ends"><span>Elástica</span><span>Seca</span></div>
   <div class="value-row">
     <span class="ctl-label">Amplificação do grave</span>
-    <span class="ctl-val" id="ampVal">100%</span>
+    <span class="ctl-val" id="ampVal">175%</span>
   </div>
-  <input id="bassAmp" class="ctl-slider" type="range" min="0" max="200" step="5" value="100"
+  <input id="bassAmp" class="ctl-slider" type="range" min="0" max="200" step="5" value="175"
          aria-label="Amplificação do grave">
   <div class="ends"><span>Suave</span><span>Forte</span></div>
   <div class="value-row">
     <span class="ctl-label">Tremida do movimento</span>
-    <span class="ctl-val" id="blurVal">100%</span>
+    <span class="ctl-val" id="blurVal">125%</span>
   </div>
-  <input id="motionBlur" class="ctl-slider" type="range" min="0" max="150" step="5" value="100"
+  <input id="motionBlur" class="ctl-slider" type="range" min="0" max="150" step="5" value="125"
          aria-label="Tremida do movimento do cone e do nome">
   <div class="ends"><span>Nítido</span><span>Desfoque</span></div>
   <p>Mole excursiona mais; pancada seca sobe e volta rápido, sem balanço.
@@ -1288,19 +1288,10 @@
     savedPrefs = JSON.parse(window.localStorage.getItem(PREF_KEY) || "null");
   } catch (e) { savedPrefs = null; }
   if (!savedPrefs || typeof savedPrefs !== "object") savedPrefs = {};
-  var prefsReady = false;   // só salva depois de aplicar o que estava salvo
-  function savePrefs() {
-    if (!prefsReady) return;
-    try {
-      window.localStorage.setItem(PREF_KEY, JSON.stringify({
-        variant: currentVariant,
-        nameText: nameText,
-        nameVisible: nameVisible,
-        stripColor: stripColor,
-        textColor: textColor,
-        count: subCount
-      }));
-    } catch (e) { /* sem armazenamento: segue no padrão */ }
+  function prefNum(value, fallback, min, max) {
+    var n = typeof value === "number" ? value : parseFloat(value);
+    if (!isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
   }
   function prefColor(value, fallback) {
     return (value === "prata" || /^#[0-9a-f]{6}$/i.test(value || ""))
@@ -1318,6 +1309,25 @@
   document.head.appendChild(threeScript);
 
   function start() {
+  var prefsReady = false;   // só salva depois de aplicar o que estava salvo
+  function savePrefs() {
+    if (!prefsReady) return;
+    try {
+      window.localStorage.setItem(PREF_KEY, JSON.stringify({
+        variant: currentVariant,
+        nameText: nameText,
+        nameVisible: nameVisible,
+        stripColor: stripColor,
+        textColor: textColor,
+        count: subCount,
+        moleza: Math.round(moleza * 100),
+        secura: Math.round(secura * 100),
+        bassAmp: Math.round(bassAmp * 100),
+        motionBlur: Math.round(blurSetting * 100),
+        zoomFixed: zoomFixed
+      }));
+    } catch (e) { /* sem armazenamento: segue no padrão */ }
+  }
   /* ================= estado / física =================
      Dois sistemas acoplados, como num sub de verdade:
      - x/v: excursão principal do cone+borda, com suspensão progressiva
@@ -1328,8 +1338,8 @@
        contínuo e nas pancadas, somada à excursão na hora de desenhar;
      - shake: o conjunto inteiro (cesta/ímã/grade) reage de leve às
        pancadas fortes, com decaimento próprio. */
-  var moleza = 0.55;          // 0 = duro, 1 = mole
-  var secura = 0.72;          // 0 = elástica/lenta, 1 = pancada bem seca
+  var moleza = prefNum(savedPrefs.moleza, 66, 0, 100) / 100;          // 0 = duro, 1 = mole
+  var secura = prefNum(savedPrefs.secura, 100, 0, 100) / 100;          // 0 = elástica/lenta, 1 = pancada bem seca
   var x = 0, v = 0;           // excursão principal e velocidade
   var tremorX = 0, tremorV = 0;
   var sustainAmp = 0;         // envelope da tremida do grave continuo (0..1)
@@ -1338,12 +1348,12 @@
   var renderX = 0;            // excursão desenhada (principal + tremor)
   var shakeAmp = 0;           // energia da tremida do conjunto (0..~1)
   var shakePhase = 0;
-  var blurSetting = 1.0;      // slider de tremida: 0 a 1.5
+  var blurSetting = prefNum(savedPrefs.motionBlur, 125, 0, 150) / 100;      // slider de tremida: 0 a 1.5
   var blurAmount = 0;         // intensidade da tremida agora (segue a velocidade)
   var auto = false;           // sem botão: o sub responde só à música
 
   /* estado do detector de graves (preenchido pela análise da música) */
-  var bassAmp = 1.0;          // amplificação do grave: 0 a 2 (slider da engrenagem)
+  var bassAmp = prefNum(savedPrefs.bassAmp, 175, 0, 200) / 100;          // amplificação do grave: 0 a 2 (slider da engrenagem)
   var bassLevel = 0;          // energia do grave agora (envelope rápido)
   var bassSlow = 0;           // envelope lento: o "corpo" do grave sustentado
   var bassTransient = 0;      // ataque: quanto o rápido passou do lento
@@ -1831,10 +1841,10 @@
   var MAT = {
     /* borda de borracha: fosca, microtextura, reflexo suave (sem
        brilho de plástico) */
-    rubber:  new THREE.MeshStandardMaterial({ color: 0x3a3d42, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.55 }),
+    rubber:  new THREE.MeshStandardMaterial({ color: 0x3a3d42, map: rubberTex.map, roughnessMap: rubberTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: rubberTex.bump, bumpScale: 0.16, envMapIntensity: 0.55, side: THREE.DoubleSide, transparent: false, opacity: 1 }),
     /* cone de papel prensado/polipropileno: fibra visível, acetinado */
     cone:    new THREE.MeshStandardMaterial({ color: 0x40434a, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.2, envMapIntensity: 0.62 }),
-    gasket:  new THREE.MeshStandardMaterial({ color: 0x32353b, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.38 }),
+    gasket:  new THREE.MeshStandardMaterial({ color: 0x32353b, map: foamTex.map, roughnessMap: foamTex.rough, roughness: 1.0, metalness: 0.0, bumpMap: foamTex.bump, bumpScale: 0.3, envMapIntensity: 0.38, side: THREE.DoubleSide, transparent: false, opacity: 1 }),
     /* cesta de aço com pintura eletrostática fosca */
     basket:  new THREE.MeshStandardMaterial({ color: 0x3d3d40, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.14, envMapIntensity: 0.55 }),
     /* ímã de ferrite: anel escuro fosco, levemente quente, granulado */
@@ -2201,7 +2211,7 @@
   var silverMat = new THREE.MeshStandardMaterial({
     color: 0xc7cbd1, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.95, metalness: 0.92, bumpMap: coatTex.bump, bumpScale: 0.06, envMapIntensity: 0.95 });
   var rimSilverMat = new THREE.MeshStandardMaterial({
-    color: 0xdde0e5, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.8, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.04, envMapIntensity: 1.05 });
+    color: 0xdde0e5, map: zincTex.map, roughnessMap: zincTex.rough, roughness: 0.8, metalness: 0.9, bumpMap: zincTex.bump, bumpScale: 0.04, envMapIntensity: 1.05, side: THREE.DoubleSide, transparent: false, opacity: 1 });
   var darkSpiderMat = new THREE.MeshStandardMaterial({
     color: 0x3a3a3c, map: spiderTex.map, roughnessMap: spiderTex.rough, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, bumpMap: spiderTex.bump, bumpScale: 0.22, envMapIntensity: 0.2 });
 
@@ -2390,7 +2400,7 @@
   var smoothConeMat = new THREE.MeshStandardMaterial({
     color: 0x2e3138, map: coneTex.map, roughnessMap: coneTex.rough, roughness: 0.92, metalness: 0.0, side: THREE.DoubleSide, bumpMap: coneTex.bump, bumpScale: 0.12, envMapIntensity: 0.38 });
   var rimBlackMat = new THREE.MeshStandardMaterial({
-    color: 0x22242a, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 0.55 });
+    color: 0x22242a, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.1, envMapIntensity: 0.55, side: THREE.DoubleSide, transparent: false, opacity: 1 });
   var basketBlackMat = new THREE.MeshStandardMaterial({
     color: 0x2b2e34, map: coatTex.map, roughnessMap: coatTex.rough, roughness: 1.0, metalness: 0.12, bumpMap: coatTex.bump, bumpScale: 0.12, envMapIntensity: 0.55 });
 
@@ -3014,6 +3024,7 @@
   var GHOST_LEVELS = 7;    // amostras leves do obturador (16 travava o Redmi)
   var ghostStridePerf = 1; // adaptativo: espaça amostras se o fps cair
   var ghostWeight = [];    // peso em sino: meio forte, cauda fraca
+  var ghostPerfWeight = []; // crossfade suave ao espaçar amostras
   var ghostOpacity = [];
   var ghostPastX = [];
   var ghostGroups = [];    // grupos na grade atual, por nível
@@ -3023,6 +3034,7 @@
   for (var gInit = 0; gInit < GHOST_LEVELS; gInit++) {
     var gU = (gInit + 0.5) / GHOST_LEVELS;
     ghostWeight.push(Math.pow(Math.sin(Math.PI * gU), 0.65));
+    ghostPerfWeight.push(1);
     ghostOpacity.push(0);
     ghostPastX.push(0);
     ghostGroups.push([]);
@@ -3071,6 +3083,7 @@
         map: isName ? nameBlurTexture : (src.map || null),
         transparent: true,
         opacity: 0,
+        blending: THREE.AdditiveBlending,
         depthWrite: false,
         depthTest: true,
         side: src.side
@@ -3177,10 +3190,28 @@
        manter a massa do borrão sem multiplicar o custo */
     var stride = Math.max(subCount > 12 ? 3 : subCount > 4 ? 2 : 1,
       ghostStridePerf);
+    /* espaçar amostras por crossfade lento (tau ~0,45 s), nunca de
+       repente: troca brusca de stride mudava a massa do borrão num
+       quadro e lia como piscada. Peso total normalizado p/ a massa
+       ficar a mesma antes, durante e depois da transição. */
+    var activeSamples = 0;
+    for (var aw = 0; aw < GHOST_LEVELS; aw++) {
+      if (aw % stride === 0) activeSamples++;
+    }
+    var perfBlend = 1 - Math.exp(-dt / 0.45);
+    for (var pw = 0; pw < GHOST_LEVELS; pw++) {
+      var perfTarget = (pw % stride === 0)
+        ? GHOST_LEVELS / Math.max(1, activeSamples) : 0;
+      ghostPerfWeight[pw] +=
+        (perfTarget - ghostPerfWeight[pw]) * perfBlend;
+      if (Math.abs(perfTarget - ghostPerfWeight[pw]) < 0.004) {
+        ghostPerfWeight[pw] = perfTarget;
+      }
+    }
     /* janela do obturador: grave fraco = exposição curta e nítida,
        grave forte = exposição longa e massa borrada */
     var shutter = 0.045 + 0.130 * strength;
-    var amp = 0.235 * Math.pow(strength, 0.75) * stride;
+    var amp = 0.21 * Math.pow(strength, 0.75);
     for (var level = 0; level < GHOST_LEVELS; level++) {
       var age = (level + 0.5) / GHOST_LEVELS;   // 0 novo, 1 cauda
       var past = ghostSample(ghostClock - shutter * age);
@@ -3189,10 +3220,9 @@
          opaca já está lá); o borrão mora no deslocamento */
       var disp = 0.35 + 0.65 *
         clamp01((Math.abs(past - renderX) - 0.004) / 0.030);
-      var target = (level % stride === 0)
-        ? amp * ghostWeight[level] * disp
-        : 0;
-      var tau = target > ghostOpacity[level] ? 0.045 : 0.12;
+      var target = amp * ghostWeight[level] * disp *
+        ghostPerfWeight[level];
+      var tau = target > ghostOpacity[level] ? 0.07 : 0.16;
       ghostOpacity[level] += (target - ghostOpacity[level]) *
         (1 - Math.exp(-dt / tau));
       if (ghostOpacity[level] < 0.003 && target < 0.003) {
@@ -3473,11 +3503,11 @@
     btn.setAttribute("aria-label", zoomFixed
       ? "Desfazer o zoom fixo e enquadrar a grade inteira"
       : "Ligar zoom fixo centralizado");
-    document.getElementById("zoomLabel").textContent =
-      zoomFixed ? "Zoom ligado" : "Zoom fixo";
+    document.getElementById("zoomLabel").textContent = "Zoom fixo";
     document.getElementById("hint").textContent = zoomFixed
       ? "Zoom fixo no centro"
       : "Arraste para girar um pouco";
+    savePrefs();
   }
   /* resize protegido: fullscreenchange + resize disparam juntos (e a
      transição de tela cheia dispara vários) — sem debounce e sem
@@ -3691,6 +3721,11 @@
   if (typeof savedPrefs.count === "number" && savedPrefs.count !== subCount) {
     setCount(savedPrefs.count);
   }
+  if (savedPrefs.zoomFixed === true) {
+    setZoomFixed(true);
+    camDist = targetDist;   // abre já no zoom salvo, sem voo de câmera
+    lookY = targetLookY;
+  }
   prefsReady = true;
   savePrefs();
 
@@ -3706,8 +3741,10 @@
     moleza = val / 100;
     molezaVal.textContent = val + "%";
     molezaWord.textContent = wordFor(moleza);
+    savePrefs();
   }
   slider.addEventListener("input", applyMoleza);
+  slider.value = Math.round(moleza * 100);
   applyMoleza();
 
   var securaSlider = document.getElementById("secura");
@@ -3725,8 +3762,10 @@
     secura = val / 100;
     securaVal.textContent = val + "%";
     securaWord.textContent = securaWordFor(secura);
+    savePrefs();
   }
   securaSlider.addEventListener("input", applySecura);
+  securaSlider.value = Math.round(secura * 100);
   applySecura();
 
   var ampSlider = document.getElementById("bassAmp");
@@ -3735,8 +3774,10 @@
     var val = parseInt(ampSlider.value, 10);
     bassAmp = val / 100;
     ampVal.textContent = val + "%";
+    savePrefs();
   }
   ampSlider.addEventListener("input", applyAmp);
+  ampSlider.value = Math.round(bassAmp * 100);
   applyAmp();
 
   var blurSlider = document.getElementById("motionBlur");
@@ -3746,8 +3787,10 @@
     blurSetting = val / 100;
     blurVal.textContent = val + "%";
     if (blurSetting === 0) blurAmount = 0;
+    savePrefs();
   }
   blurSlider.addEventListener("input", applyBlur);
+  blurSlider.value = Math.round(blurSetting * 100);
   applyBlur();
 
   /* ================= rádio Pioneer + análise de graves ================= */
@@ -6832,10 +6875,14 @@
     }
   }
   function applyPerfTier() {
-    qualityScale = [1, 0.82, 0.66, 0.52][perfTier];
+    /* Sem resize em tempo de execução: mudar o teto de pixels
+       realocava o drawing buffer no meio do grave e apresentava
+       quadro preto/piscada no Redmi. O alívio adaptativo agora é
+       só espaçar as amostras do borrão, com crossfade suave em
+       updateMotionBlur; resolução, sombra e normais não mudam de
+       cadência durante a música. */
+    qualityScale = 1;
     ghostStridePerf = [1, 1, 2, 3][perfTier];
-    applyPixelRatio();
-    lastRenderedX = null;
   }
   /* agendamento único + watchdog anti-congelamento: se o webview
      suspender o requestAnimationFrame (foi o que travou sub + rádio
@@ -6905,7 +6952,7 @@
       }
       deformFrame++;
       if (Math.abs(renderX - lastDeformed) > 0.0006) {
-        currentDeform(renderX, perfTier < 3 || deformFrame % 2 === 0);
+        currentDeform(renderX, true);
         lastDeformed = renderX;
       }
 
@@ -6971,7 +7018,6 @@
       if (needsRender || recording) {
         /* sombra a cada 3 quadros: custo invisível cede, não o sub */
         if (subCount <= 8 &&
-            (perfTier === 0 || deformFrame % (perfTier + 1) === 0) &&
             (Math.abs(renderX) > 0.001 || layoutDelta > 0.002)) {
           renderer.shadowMap.needsUpdate = true;
         }
