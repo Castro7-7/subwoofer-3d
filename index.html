@@ -1581,6 +1581,7 @@
   scene.add(ground);
   camera.layers.enable(1);
   camera.layers.enable(2);
+  camera.layers.enable(3);
 
   /* ================= materiais =================
      Textura de verdade, procedural e compartilhada (sem baixar imagem
@@ -2875,10 +2876,12 @@
 
   /* camadas p/ o desfoque seletivo: 1 = estrutura fixa (cesta,
      ímã, bobina/cobre, cordoalhas, terminais), 2 = parte de cima
-     que excursiona (cone, calota, nome e borda). Os clones da
-     grade copiam as camadas do molde. No quadro com desfoque, a
-     parte fixa é redesenhada nítida por cima do borrão — só a
-     parte de cima borra com o grave. */
+     sólida que excursiona (cone, calota e borda), 3 = nome
+     (transparente: fica fora do passe de profundidade, senão o
+     retângulo do rótulo bloquearia a estrutura fixa atrás dele).
+     Os clones da grade copiam as camadas do molde. No quadro com
+     desfoque, a parte fixa é redesenhada nítida por cima do
+     borrão — só a parte de cima borra com o grave. */
   Object.keys(VARIANTS).forEach(function (id) {
     VARIANTS[id].template.traverse(function (o) {
       if (!o.isMesh) return;
@@ -2888,7 +2891,7 @@
         if (up.name === "moving") { movingPart = true; break; }
         up = up.parent;
       }
-      o.layers.enable(movingPart ? 2 : 1);
+      o.layers.enable(o.name === "nameLabel" ? 3 : movingPart ? 2 : 1);
     });
   });
 
@@ -6485,7 +6488,16 @@
        profundidade da parte móvel entra antes (só depth, sem
        cor) p/ a parte fixa atrás do cone não vazar por cima dele. */
     if (!depthOnlyMat) {
-      depthOnlyMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+      /* DoubleSide é obrigatório aqui: a superfície visível do cone
+         (lathe) é a face de trás — é por isso que o material do cone
+         é DoubleSide. Com o FrontSide padrão, este passe descartava
+         o cone, não escrevia a profundidade dele e a estrutura fixa
+         (aranha/cobre/ímã) era redesenhada POR CIMA do cone borrado,
+         deixando o cone transparente no grave forte. */
+      depthOnlyMat = new THREE.MeshBasicMaterial({
+        colorWrite: false, side: THREE.DoubleSide,
+        depthTest: true, depthWrite: true
+      });
     }
     renderer.autoClear = false;
     renderer.clearDepth();
@@ -6498,6 +6510,7 @@
     camera.layers.set(0);
     camera.layers.enable(1);
     camera.layers.enable(2);
+    camera.layers.enable(3);
     renderer.autoClear = true;
   }
 
