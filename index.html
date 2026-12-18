@@ -1013,15 +1013,15 @@
          aria-label="Amplificação do grave">
   <div class="ends"><span>Suave</span><span>Forte</span></div>
   <div class="value-row">
-    <span class="ctl-label">Desfoque de movimento</span>
+    <span class="ctl-label">Tremida do movimento</span>
     <span class="ctl-val" id="blurVal">100%</span>
   </div>
   <input id="motionBlur" class="ctl-slider" type="range" min="0" max="150" step="5" value="100"
-         aria-label="Desfoque de movimento do cone">
-  <div class="ends"><span>Nítido</span><span>Borrão</span></div>
+         aria-label="Tremida do movimento do cone e do nome">
+  <div class="ends"><span>Nítido</span><span>Tremida</span></div>
   <p>Mole excursiona mais; pancada seca sobe e volta rápido, sem balanço.
-     O desfoque segue a velocidade do cone: forte vira borrão, fraco volta
-     nítido. Tudo vale na hora, até com a música tocando.</p>
+     A tremida segue a velocidade do cone: grave forte vibra a parte de
+     cima e o nome, fraco volta nítido. Tudo vale na hora.</p>
 </section>
 
 <section id="editPanel" class="sheet" aria-label="Modo edição: variação, nome e grade de subs">
@@ -1334,14 +1334,8 @@
   var renderX = 0;            // excursão desenhada (principal + tremor)
   var shakeAmp = 0;           // energia da tremida do conjunto (0..~1)
   var shakePhase = 0;
-  var blurSetting = 1.0;      // slider de desfoque: 0 a 1.5
-  var blurAmount = 0;         // desfoque aplicado agora (segue a velocidade)
-  /* histórico do fantasma declarado CEDO de propósito: resize() roda
-     na inicialização, antes da seção do fantasma, e chama
-     disposeGhostTarget() — se a declaração ficasse só lá embaixo,
-     ghostHistory ainda seria undefined aqui e o .length derrubaria
-     o script inteiro (foi o bug do banner vermelho sem sub). */
-  var ghostHistory = [];      // { x, t } posições recentes do cone
+  var blurSetting = 1.0;      // slider de tremida: 0 a 1.5
+  var blurAmount = 0;         // intensidade da tremida agora (segue a velocidade)
   var auto = false;           // sem botão: o sub responde só à música
 
   /* estado do detector de graves (preenchido pela análise da música) */
@@ -1458,9 +1452,9 @@
       x = 0; v = 0; tremorX = 0; tremorV = 0; renderX = 0;
     }
 
-    /* desfoque de movimento proporcional à velocidade do cone (e um pouco
-       ao grave sustentado): forte vira borrão, fraco/parado volta nítido.
-       Sobe rápido, desce um pouco mais devagar, como exposição de câmera. */
+    /* tremida proporcional à velocidade do cone (e um pouco ao grave
+       sustentado): forte vibra, fraco/parado volta nítido. Sobe rápido,
+       desce um pouco mais devagar. Sem pós-processamento nenhum. */
     var speedNorm = Math.abs(v + tremorV * 0.6) / (p.impulse * 1.05);
     var blurTarget = blurSetting *
       clamp01((speedNorm - 0.06) / 0.46) *
@@ -1495,12 +1489,11 @@
   /* contexto WebGL perdido (transição de tela cheia/resize em DPR
      integral pode derrubar a GPU do celular): sem tratar, o canvas
      congela no último quadro. preventDefault permite restaurar;
-     ao voltar, alvos de desfoque são descartados e a cena redesenha. */
+     ao voltar, a cena redesenha direto na tela. */
   renderer.domElement.addEventListener("webglcontextlost", function (e) {
     e.preventDefault();
   });
   renderer.domElement.addEventListener("webglcontextrestored", function () {
-    if (typeof disposeGhostTarget === "function") disposeGhostTarget();
     renderer.shadowMap.needsUpdate = true;
     lastRenderedX = null;
     if (typeof resize === "function") resize(true);
@@ -1546,10 +1539,8 @@
   })();
 
   var hemi = new THREE.HemisphereLight(0xd8dce2, 0x0c0d10, 0.3);
-  hemi.layers.enable(1); hemi.layers.enable(2); hemi.layers.enable(3);
   scene.add(hemi);
   var key = new THREE.DirectionalLight(0xfff1dd, 2.7);
-  key.layers.enable(1); key.layers.enable(2); key.layers.enable(3);
   key.position.set(2.5, 7, 5);
   key.castShadow = true;
   key.shadow.mapSize.set(512, 512);
@@ -1560,11 +1551,9 @@
   key.shadow.radius = 2;
   scene.add(key);
   var rim = new THREE.DirectionalLight(0xa9c1e6, 0.95);
-  rim.layers.enable(1); rim.layers.enable(2); rim.layers.enable(3);
   rim.position.set(-4.5, 2.5, -3.5);
   scene.add(rim);
   var fill = new THREE.DirectionalLight(0xffe9d6, 0.38);
-  fill.layers.enable(1); fill.layers.enable(2); fill.layers.enable(3);
   fill.position.set(-3, 1.5, 5);
   scene.add(fill);
 
@@ -1576,13 +1565,7 @@
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -1.92;
   ground.receiveShadow = true;
-  /* chão na camada fixa só como oclusor de profundidade do
-     fantasma (sem cor): a sombra em si vem do quadro direto */
-  ground.layers.enable(1);
   scene.add(ground);
-  camera.layers.enable(1);
-  camera.layers.enable(2);
-  camera.layers.enable(3);
 
   /* ================= materiais =================
      Textura de verdade, procedural e compartilhada (sem baixar imagem
@@ -2662,6 +2645,48 @@
     polygonOffsetUnits: -2
   });
 
+  /* cópia translúcida do rótulo p/ a tremidinha do nome: mesma
+     geometria/textura, deslocada poucos pixels na própria cena e
+     com opacidade proporcional ao grave. É geometria normal no
+     passe único — sem alvo intermediário e sem pós-processamento. */
+  var nameGhostMaterial = nameMaterial.clone();
+  nameGhostMaterial.opacity = 0;
+  nameGhostMaterial.depthWrite = false;
+  nameGhostMaterial.polygonOffsetFactor = -1;
+  nameGhostMaterial.polygonOffsetUnits = -1;
+  var nameLabels = [];
+  var nameGhosts = [];
+  var lastNameGhostOpacity = 0;
+  function collectNameLabels() {
+    nameLabels = [];
+    nameGhosts = [];
+    if (typeof gridGroup === "undefined" || !gridGroup) return;
+    gridGroup.traverse(function (o) {
+      if (o.name === "nameLabel") nameLabels.push(o);
+      else if (o.name === "nameGhost") nameGhosts.push(o);
+    });
+  }
+  function updateNameTremble() {
+    var strength = blurSetting === 0 ? 0 : clamp01(blurAmount);
+    if (dragging) strength *= 0.35;
+    var phase = bassClock * Math.PI * 2 * 23 + shakePhase * 0.35;
+    var amp = 0.0045 * strength;
+    for (var i = 0; i < nameLabels.length; i++) {
+      nameLabels[i].position.x = Math.sin(phase + i * 0.7) * amp;
+      nameLabels[i].position.z = Math.cos(phase * 1.31 + i) * amp * 0.7;
+    }
+    var ghostAmp = 0.020 * strength;
+    for (var j = 0; j < nameGhosts.length; j++) {
+      nameGhosts[j].position.x =
+        Math.sin(phase * 0.83 + 1.2 + j * 0.7) * ghostAmp;
+      nameGhosts[j].position.y = 0.003 + 0.004 * strength;
+      nameGhosts[j].position.z =
+        Math.cos(phase * 1.07 + 0.6 + j) * ghostAmp * 0.65;
+      nameGhosts[j].visible = strength > 0.01 && nameMaterial.visible;
+    }
+    nameGhostMaterial.opacity = 0.30 * strength;
+  }
+
   function hexRgb(hex) {
     var n = parseInt(hex.slice(1), 16);
     return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -2720,10 +2745,12 @@
     var raw = (nameText || "").replace(/\s+/g, " ").trim();
     if (!nameVisible || !raw) {
       nameMaterial.visible = false;
+      nameGhostMaterial.visible = false;
       nameTexture.needsUpdate = true;
       return;
     }
     nameMaterial.visible = true;
+    nameGhostMaterial.visible = true;
     var words = raw.toUpperCase().split(" ");
     var main = words.length > 1 ? words.slice(0, -1).join(" ") : words[0];
     var subWord = words.length > 1 ? words[words.length - 1] : "";
@@ -2820,12 +2847,22 @@
       pos.setY(i, heightAt(r) + offset);
     }
     geo.computeVertexNormals();
+    var group = new THREE.Group();
+    group.name = "nameLabelGroup";
+    var ghost = new THREE.Mesh(geo, nameGhostMaterial);
+    ghost.name = "nameGhost";
+    ghost.renderOrder = 2;
+    ghost.castShadow = false;
+    ghost.receiveShadow = false;
+    ghost.visible = false;
+    group.add(ghost);
     var mesh = new THREE.Mesh(geo, nameMaterial);
     mesh.name = "nameLabel";
     mesh.renderOrder = 3;
     mesh.castShadow = false;
     mesh.receiveShadow = false;
-    return mesh;
+    group.add(mesh);
+    return group;
   }
   var classicConeProfile = [[0, 0.10], [0.30, 0.105], [0.55, 0.14],
     [0.80, 0.21], [1.02, 0.32], [1.18, 0.45], [1.30, 0.58]];
@@ -2874,27 +2911,6 @@
   };
   var currentVariant = "classico";
   var currentDeform = deformClassic;
-
-  /* camadas p/ o desfoque seletivo: 1 = estrutura fixa (cesta,
-     ímã, bobina/cobre, cordoalhas, terminais), 2 = parte de cima
-     sólida que excursiona (cone, calota e borda), 3 = nome
-     (transparente: fica fora do passe de profundidade, senão o
-     retângulo do rótulo bloquearia a estrutura fixa atrás dele).
-     Os clones da grade copiam as camadas do molde. No quadro com
-     desfoque, a parte fixa é redesenhada nítida por cima do
-     borrão — só a parte de cima borra com o grave. */
-  Object.keys(VARIANTS).forEach(function (id) {
-    VARIANTS[id].template.traverse(function (o) {
-      if (!o.isMesh) return;
-      var movingPart = o.name === "surround";
-      var up = o;
-      while (up) {
-        if (up.name === "moving") { movingPart = true; break; }
-        up = up.parent;
-      }
-      o.layers.enable(o.name === "nameLabel" ? 3 : movingPart ? 2 : 1);
-    });
-  });
 
   /* ================= grade de subs =================
      O sub montado acima é o molde. Cada cópia compartilha geometrias e
@@ -2987,10 +3003,9 @@
        grande (>8 subs) usa teto menor p/ não travar; quem pula
        quadro é a gravação interna, nunca a nitidez do sub */
     /* teto de pixels do buffer: DPR integral (1080x2400 = 2,6 Mpx)
-       + desfoque em resolucao cheia saturava a GPU do Redmi e a
-       cena engasgava gravando. ~2,15 Mpx com antialias mantem a
-       nitidez percebida (o gravador nativo captura 1080 de largura)
-       cortando ~20% dos pixels de cada passagem. */
+       saturava a GPU do Redmi gravando. ~2,15 Mpx com antialias
+       mantem a nitidez percebida (o gravador nativo captura 1080
+       de largura) cortando ~20% dos pixels do passe único. */
     var budget = subCount > 20 ? 900000 : subCount > 8 ? 1250000
       : subCount > 1 ? 1650000 : 2150000;
     var cssPx = Math.max(1, window.innerWidth * window.innerHeight);
@@ -3055,7 +3070,7 @@
       subs[i].inner.traverse(function (o) {
         if (o.name === "detail") o.visible = !hideDetail;
         if (o.name === "spoke") o.visible = !hideSpokes;
-        if (o.isMesh && o.name !== "nameLabel") o.castShadow = shadowsOn;
+        if (o.isMesh && o.name !== "nameLabel" && o.name !== "nameGhost") o.castShadow = shadowsOn;
       });
     }
     var ext = Math.max(g.cols, g.rows) * GRID_SPACING / 2 + 5;
@@ -3065,6 +3080,7 @@
     key.shadow.camera.far = (ext + 14) * 2.6;
     key.shadow.camera.updateProjectionMatrix();
     applyPixelRatio();
+    collectNameLabels();
     renderer.shadowMap.needsUpdate = true;
     lastRenderedX = null;
     updateCountUI();
@@ -3142,11 +3158,9 @@
   /* resize protegido: fullscreenchange + resize disparam juntos (e a
      transição de tela cheia dispara vários) — sem debounce e sem
      checar o tamanho, cada um realocava o drawing buffer em DPR
-     integral e os alvos de desfoque em meia precisão, e no webview
-     do app isso congelava o render com a música seguindo. Agora:
-     eventos coalescem, tamanho igual não faz nada, e os alvos de
-     desfoque do tamanho antigo são liberados ANTES de realocar
-     (recriados no tamanho certo no próximo quadro com desfoque). */
+     integral e no webview do app isso congelava o render com a
+     música seguindo. Agora eventos coalescem e tamanho igual não
+     faz nada. */
   var lastResizeW = 0, lastResizeH = 0, resizeTimer = 0;
   function resize(force) {
     if (typeof recording !== "undefined" && recording) return;
@@ -3155,21 +3169,12 @@
     if (!w || !h) return;
     if (!force && w === lastResizeW && h === lastResizeH) return;
     lastResizeW = w; lastResizeH = h;
-    if (typeof disposeGhostTarget === "function") disposeGhostTarget();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     var prBefore = lastPixelRatio;
     layoutGrid(false);                  // reenquadra; applyPixelRatio ja
                                         // redimensiona se o PR mudar
     if (lastPixelRatio === prBefore) renderer.setSize(w, h);
-    /* pre-aquece os alvos de desfoque fora do caminho critico:
-       alocar no primeiro grave era hitch certo */
-    if (typeof blurSetting !== "undefined" && blurSetting > 0 &&
-        typeof ensureGhostTarget === "function") {
-      setTimeout(function () {
-        try { ensureGhostTarget(); } catch (e) {}
-      }, 60);
-    }
     placeCamera();
     lastRenderedX = null;
   }
@@ -4795,7 +4800,7 @@
      exato da foto e aproxima só um pouco (5,5%), sem mudar o
      ângulo e sem cortar sub nem rádio */
   var recZoomFrom = 0, recZoomTo = 0, recZoomStartAt = 0;
-  /* sonda de cena: mede render+desfoque+composição reais no tamanho
+  /* sonda de cena: mede render+composição reais no tamanho
      do vídeo antes de aprovar o caminho (cache por tamanho) */
   var recProbing = false, recProbeState = null;
   var recProbeCache = {}, recProbeFailedTiers = {};
@@ -5513,8 +5518,7 @@
     setTimeout(handleRecFailure, 0);
   }
   /* alívio SEM degradar nada visível: só faz a gravação pular mais
-     quadros (a prévia e o sub seguem em resolução cheia, desfoque
-     cheio). Nunca cancela, nunca troca de caminho, nunca para
+     quadros (a prévia e o sub seguem em resolução cheia). Nunca cancela, nunca troca de caminho, nunca para
      sozinho por fps — só erro fatal do codificador encerra. */
   function recDegrade(reason) {
     if (!recording || recHandlingFailure) return;
@@ -5615,7 +5619,7 @@
     recNextFrameAt = 0;
     recQueueFullSince = 0;
     recDroppedFrames = 0; recEncodedFrames = 0;
-    /* desfoque e prévia em resolução cheia, sempre */
+    /* prévia em resolução cheia, sempre */
     recBlurScale = 1; recDegradeStage = 0; recDegradeAt = 0;
     recSceneScale = 1; recComposeMs = 0; recLastCaptureAt = 0;
     recFpsWinAt = 0; recFpsWinCount = 0; recSceneFps = 0;
@@ -5648,12 +5652,6 @@
         " não iniciou — tentando o próximo caminho automaticamente.");
       return;
     }
-    /* aquece alvos do desfoque e o 1º quadro ANTES de a música
-       recomeçar: alocação de GPU no meio da gravação é um dos
-       congelamentos que o usuário via */
-    if (blurSetting > 0) {
-      try { ensureGhostTarget(); } catch (e) { /* segue sem aquecer */ }
-    }
     recStartedAt = performance.now();
     /* zoom-in suave e curto: começa no enquadramento exato da foto
        (1º quadro já nele) e aproxima 5,5% em ~1,6 s — sub de
@@ -5679,8 +5677,8 @@
       updateTunerAudio(false);
       setPlayingUI(true);
     } else if (hasTrack) {
-      /* pre-aquece analisador + alvos de desfoque e so reinicia a
-         musica com a cena estavel: antes ela comecava no meio do
+      /* pre-aquece o analisador e so reinicia a musica com a
+         cena estavel: antes ela comecava no meio do
          hitch da transicao e o primeiro grave passava com o sub
          parado. Pausa, volta ao zero, espera ~450 ms de render
          limpo e ai toca ja com o detector zerado e armado. */
@@ -5688,9 +5686,6 @@
       audioEl.currentTime = 0;
       resetBassStats();
       if (analyser) { try { readBassBands(); } catch (e) {} }
-      if (blurSetting > 0) {
-        try { ensureGhostTarget(); } catch (e) {}
-      }
       lastRenderedX = null;
       if (cleanPlayTimer) clearTimeout(cleanPlayTimer);
       cleanPlayTimer = setTimeout(function () {
@@ -5887,7 +5882,6 @@
       recSavedCam = null;
     }
     resize(true);                       // força: o tamanho útil não mudou
-    if (Array.isArray(ghostHistory)) ghostHistory.length = 0;
     lastRenderedX = null;
   }
   function disconnectRecAudio() {
@@ -6454,210 +6448,18 @@
   };
 
 
-  /* ================= desfoque de movimento =================
-     Sem acumulação temporal. A versão anterior misturava o quadro
-     atual com um histórico acumulado sobre fundo preto: em grave
-     forte o quadro atual entrava com peso baixo e o cone virava um
-     fantasma escuro — o "piscando preto" no aparelho, que nenhum
-     ajuste de decaimento resolveu de forma confiável.
-
-     Agora a estrutura é outra e não tem como escurecer:
-     1) o quadro atual é renderizado DIRETO na tela, opaco, no mesmo
-        tom do parado — sempre, em todo quadro;
-     2) por cima entram só cópias fantasmas translúcidas da parte
-        móvel (cone/calota/borda/nome) nas posições de ~18 ms e
-        ~36 ms atrás, com alfa máximo baixo. Fantasma sobre quadro
-        opaco só pode somar o rastro/tremida; nunca apaga o atual
-        nem apresenta alvo limpo/preto por um quadro (o alvo do
-        fantasma nunca vai direto pra tela, só composto com alfa).
-     A estrutura fixa (cesta/ímã/cobre/cordoalhas) entra no alvo do
-     fantasma só como profundidade, para o fantasma não vazar por
-     cima dela; na tela ela vem nítida do quadro direto. */
-  var ghostTarget = null;      // alvo transparente só da parte móvel
-  var ghostQuadScene = null, ghostQuadCam = null, ghostMat = null;
-  var depthOnlyMat = null;
-  if (!Array.isArray(ghostHistory)) ghostHistory = [];
-  var ghostSizeV = null;
-  function disposeGhostTarget() {
-    try {
-      if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
-    } catch (e) { ghostTarget = null; }
-    if (Array.isArray(ghostHistory)) ghostHistory.length = 0;
-    else ghostHistory = [];
-  }
-  function ensureGhostTarget() {
-    if (!ghostSizeV) ghostSizeV = new THREE.Vector2();
-    var size = renderer.getDrawingBufferSize(ghostSizeV);
-    var scale = subCount > 10 ? 0.45 : subCount > 4 ? 0.58 : 0.72;
-    var w = Math.max(2, Math.round(size.x * scale));
-    var h = Math.max(2, Math.round(size.y * scale));
-    if (ghostTarget && ghostTarget.width === w &&
-        ghostTarget.height === h) return true;
-    if (ghostTarget) { ghostTarget.dispose(); ghostTarget = null; }
-    var halfFloat = false;
-    try {
-      halfFloat = !!(renderer.capabilities.isWebGL2 &&
-        renderer.extensions.has("EXT_color_buffer_float"));
-    } catch (e) { halfFloat = false; }
-    ghostTarget = new THREE.WebGLRenderTarget(w, h, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
-      depthBuffer: true,
-      stencilBuffer: false,
-      samples: 0
-    });
-    if (!ghostQuadScene) {
-      ghostQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      ghostQuadScene = new THREE.Scene();
-      /* compõe o fantasma com a MESMA curva do render direto
-         (ACES + sRGB) e alfa baixo: é um rastro sobre o quadro
-         atual, nunca um substituto dele */
-      ghostMat = new THREE.ShaderMaterial({
-        uniforms: {
-          tDiffuse: { value: null }, uOpacity: { value: 0 },
-          uExposure: { value: 1.06 }
-        },
-        vertexShader:
-          "varying vec2 vUv; void main() { vUv = uv;" +
-          " gl_Position = vec4(position.xy, 0.0, 1.0); }",
-        fragmentShader:
-          "uniform sampler2D tDiffuse; uniform float uOpacity;" +
-          " uniform float uExposure; varying vec2 vUv;" +
-          " vec3 rrtOdtFit(vec3 v) {" +
-          "   vec3 a = v * (v + 0.0245786) - 0.000090537;" +
-          "   vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;" +
-          "   return a / b; }" +
-          " vec3 aces(vec3 color) {" +
-          "   const mat3 inMat = mat3(" +
-          "     vec3(0.59719, 0.07600, 0.02840)," +
-          "     vec3(0.35458, 0.90834, 0.13383)," +
-          "     vec3(0.04823, 0.01566, 0.83777));" +
-          "   const mat3 outMat = mat3(" +
-          "     vec3(1.60475, -0.10208, -0.00327)," +
-          "     vec3(-0.53108, 1.10813, -0.07276)," +
-          "     vec3(-0.07367, -0.00605, 1.07602));" +
-          "   color *= uExposure / 0.6;" +
-          "   color = inMat * color;" +
-          "   color = rrtOdtFit(color);" +
-          "   color = outMat * color;" +
-          "   return clamp(color, 0.0, 1.0); }" +
-          " vec3 toSrgb(vec3 c) { return mix(" +
-          "   pow(c, vec3(0.41666)) * 1.055 - 0.055, c * 12.92," +
-          "   vec3(lessThanEqual(c, vec3(0.0031308)))); }" +
-          " void main() {" +
-          "   vec4 tex = texture2D(tDiffuse, vUv);" +
-          "   if (tex.a < 0.004) discard;" +
-          "   vec3 col = tex.rgb / tex.a;" +
-          "   gl_FragColor = vec4(toSrgb(aces(col))," +
-          "     tex.a * uOpacity);" +
-          " }",
-        depthTest: false, depthWrite: false, transparent: true,
-        /* aditivo de propósito: o fantasma só SOMA luz ao quadro
-           atual, nunca subtrai — nem onde ele é escuro. É a
-           garantia estrutural contra o piscar preto. */
-        blending: THREE.AdditiveBlending
-      });
-      var quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), ghostMat);
-      quad.frustumCulled = false;
-      quad.name = "ghostQuad";
-      ghostQuadScene.add(quad);
-    }
-    return true;
-  }
-  function restoreCameraLayers() {
-    camera.layers.set(0);
-    camera.layers.enable(1);
-    camera.layers.enable(2);
-    camera.layers.enable(3);
-  }
-  function setMovingY(y) {
-    for (var i = 0; i < subs.length; i++) {
-      if (subs[i].moving) subs[i].moving.position.y = y;
-    }
-  }
-  function renderGhost(xPos, opacity) {
-    if (opacity <= 0.004) return;
-    try { ensureGhostTarget(); } catch (e) { return; }
-    if (!ghostTarget || !ghostQuadScene || !ghostMat) return;
-    if (!depthOnlyMat) {
-      /* DoubleSide: a superfície visível do cone (lathe) é a face
-         de trás; com FrontSide o passe de profundidade descartaria
-         peças e o fantasma vazaria por cima da estrutura fixa */
-      depthOnlyMat = new THREE.MeshBasicMaterial({
-        colorWrite: false, side: THREE.DoubleSide,
-        depthTest: true, depthWrite: true
-      });
-    }
-    try {
-      /* alvo transparente: estrutura fixa só como profundidade,
-         depois a parte móvel na posição antiga */
-      renderer.setRenderTarget(ghostTarget);
-      renderer.setClearColor(0x000000, 0);
-      renderer.autoClear = true;
-      camera.layers.set(1);
-      scene.overrideMaterial = depthOnlyMat;
-      renderer.render(scene, camera);
-      scene.overrideMaterial = null;
-      renderer.autoClear = false;
-      setMovingY(xPos);
-      camera.layers.set(2);
-      camera.layers.enable(3);
-      renderer.render(scene, camera);
-      setMovingY(renderX);
-      /* compõe sobre o quadro atual já na tela, com alfa baixo */
-      ghostMat.uniforms.tDiffuse.value = ghostTarget.texture;
-      ghostMat.uniforms.uOpacity.value = opacity;
-      renderer.setRenderTarget(null);
-      renderer.render(ghostQuadScene, ghostQuadCam);
-    } finally {
-      /* qualquer falha no fantasma deixa o quadro direto intacto */
-      scene.overrideMaterial = null;
-      setMovingY(renderX);
-      restoreCameraLayers();
-      renderer.setRenderTarget(null);
-      renderer.autoClear = true;
-    }
-  }
-  function ghostXAt(now, agoMs) {
-    var target = now - agoMs;
-    var best = null;
-    if (!Array.isArray(ghostHistory)) ghostHistory = [];
-    for (var i = ghostHistory.length - 1; i >= 0; i--) {
-      if (ghostHistory[i].t <= target) { best = ghostHistory[i]; break; }
-    }
-    if (best) return best.x;
-    /* sem histórico (1º quadro): estima pela velocidade atual */
-    var vel = v + tremorV * 0.6;
-    var off = Math.max(-0.16, Math.min(0.16, vel * agoMs / 1000));
-    return renderX - off;
-  }
+  /* ================= render direto, um passe só =================
+     Sem pós-processamento, sem alvo intermediário, sem acumulação
+     temporal e sem camadas seletivas: as tentativas anteriores
+     (acumulação e fantasmas compostos de um alvo) piscavam preto
+     no Redmi do usuário. Agora todo quadro é a cena completa,
+     opaca, renderizada direto na tela uma única vez — não existe
+     quadro intermediário para aparecer preto. O efeito de
+     movimento vem só da física: excursão rápida e profunda,
+     tremida da parte móvel e a tremidinha do nome (cópia
+     translúcida do rótulo na própria cena, ver updateNameTremble). */
   function renderFrame(dt) {
-    /* 1) quadro atual direto na tela, opaco, sempre */
-    restoreCameraLayers();
-    renderer.setRenderTarget(null);
-    renderer.autoClear = true;
-    nameMaterial.opacity = 1;
     renderer.render(scene, camera);
-    var now = performance.now();
-    try {
-      if (!Array.isArray(ghostHistory)) ghostHistory = [];
-      ghostHistory.push({ x: renderX, t: now });
-      while (ghostHistory.length > 2 &&
-             now - ghostHistory[0].t > 90) ghostHistory.shift();
-    } catch (e) { ghostHistory = []; }
-    if (blurAmount <= 0.01 || blurSetting === 0) return;
-    /* 2) rastro curto da parte móvel por cima, em blending
-       aditivo: só soma, nunca escurece o quadro atual.
-       O nome vai junto no fantasma e nítido no quadro atual:
-       a tremidinha proporcional ao grave que o usuário aprovou. */
-    var strength = clamp01(blurAmount);
-    if (dragging) strength *= 0.35;
-    try {
-      renderGhost(ghostXAt(now, 36), 0.12 * strength);
-      renderGhost(ghostXAt(now, 18), 0.22 * strength);
-    } catch (e) { /* fantasma é enfeite: o quadro direto já está na tela */ }
   }
 
   /* ================= loop ================= */
@@ -6665,12 +6467,12 @@
   var lastDeformed = 0;
   var deformFrame = 0;
   /* qualidade adaptativa pelo tempo de quadro real: se o aparelho não
-     segura, cai resolução/desfoque/normais antes de começar a travar;
+     segura, cai resolução/normais antes de começar a travar;
      se sobra fôlego por um tempo, volta um degrau */
   var frameEma = 16.7, qualityTimer = 0, qualityCooldown = 0;
   var radioTickAcc = 0;
   function adaptQuality(dtMs, dt) {
-    /* só mede: a resolução da prévia e o desfoque nunca são
+    /* só mede: a resolução da prévia nunca é
        rebaixados automaticamente (era o sub pixelado) */
     if (dtMs > 3 && dtMs < 90) frameEma += (dtMs - frameEma) * 0.045;
   }
@@ -6730,6 +6532,7 @@
       if (radioTickAcc >= 0.05) { radioTick(radioTickAcc); radioTickAcc = 0; }
 
       stepPhysics(dt);
+      updateNameTremble();
 
       /* cone/calota transladam e a borda (geometria compartilhada) deforma
          uma vez pra grade inteira, rolando, com a externa colada no aro.
@@ -6746,7 +6549,7 @@
 
       /* sem tremida do conjunto: cesta, ímã, bobina e cordoalhas
          ficam parados; só cone/calota/borda reagem ao grave (o
-         shakeAmp segue existindo só como energia p/ o desfoque) */
+         shakeAmp segue existindo só como energia p/ a tremida) */
       if (gridGroup.position.lengthSq() > 0 ||
           gridGroup.rotation.x !== 0 || gridGroup.rotation.z !== 0) {
         gridGroup.position.set(0, 0, 0);
@@ -6793,6 +6596,7 @@
       var needsRender = lastRenderedX === null || renderX !== lastRenderedX ||
         Math.abs(v) > 0.001 || Math.abs(tremorV) > 0.01 ||
         blurAmount > 0.01 || shakeAmp > 0 || musicPlaying || recording ||
+        nameGhostMaterial.opacity !== lastNameGhostOpacity ||
         dragging || layoutDelta > 0.002 ||
         Math.abs(targetDist - camDist) > 0.01 ||
         Math.abs(camAzT - camAz) > 0.001 ||
@@ -6809,6 +6613,7 @@
         }
         renderFrame(dt);
         lastRenderedX = renderX;
+        lastNameGhostOpacity = nameGhostMaterial.opacity;
         if (recording && now >= recNextFrameAt - 4) {
           lastRecRenderAt = now;
           var frameIndex = Math.max(recFrameIndex,
