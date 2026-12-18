@@ -6589,16 +6589,17 @@
     ensureBlurTargets();
     var bt = blurTargets;
     var quad = blurQuadScene.getObjectByName("blurQuad");
-    /* cena em linear no alvo próprio, SEM o nome (camada 3): o nome é
-       claro e de alto contraste — acumulado, ele aparecia duplicado/
-       fantasma em duas posições no grave. Ele é redesenhado nítido no
-       fim, na posição atual, como a estrutura fixa. */
-    camera.layers.disable(3);
+    /* cena em linear no alvo próprio. O nome entra na acumulação com
+       opacidade reduzida e proporcional ao desfoque: o rastro curto
+       dele vira a tremida do grave (efeito que o usuário aprovou),
+       sem virar duplicado feio — e no fim ele é redesenhado nítido
+       e opaco na posição atual, por cima do próprio fantasma. */
+    nameMaterial.opacity = 0.65 * clamp01(blurAmount * 1.15);
     renderer.setRenderTarget(bt.scene);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
-    camera.layers.enable(3);
+    nameMaterial.opacity = 1;
     /* mistura com o quadro acumulado anterior */
     /* decaimento CURTO de propósito: com tau longo o quadro atual
        entrava com ~10-17% de peso e o cone virava um fantasma escuro
@@ -6658,7 +6659,7 @@
     scene.overrideMaterial = null;
     camera.layers.set(1);
     renderer.render(scene, camera);
-    /* nome nítido na posição atual (fora da acumulação: sem fantasma) */
+    /* nome nítido e opaco na posição atual, sobre a tremida curta */
     camera.layers.set(3);
     renderer.render(scene, camera);
     camera.layers.set(0);
