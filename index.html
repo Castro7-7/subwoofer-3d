@@ -794,7 +794,7 @@
   }
   .usb-key:active { filter: brightness(1.25); }
   /* fileira de presets/transporte */
-  .preset-row-radio { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+  .preset-row-radio { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 8px; }
   .preset-key {
     border: none; cursor: pointer; font: inherit; min-height: 36px; border-radius: 6px;
     color: #e8e9ed; background: linear-gradient(180deg, #2e2f36, #131418);
@@ -1289,6 +1289,7 @@
       <button id="prevBtn" class="preset-key" aria-label="Faixa anterior"><span class="pk-ico">⏮</span><span class="pk-lab">1 · PREV</span></button>
       <button id="playBtn" class="preset-key" aria-label="Tocar ou pausar"><span class="pk-ico" id="playIco">▶</span><span class="pk-lab">2 · PLAY</span></button>
       <button id="nextBtn" class="preset-key" aria-label="Próxima faixa"><span class="pk-ico">⏭</span><span class="pk-lab">3 · NEXT</span></button>
+      <button id="playlistBtn" class="preset-key" aria-label="Playlist automática de graves: tocar ou sair" aria-pressed="false"><span class="pk-ico">♫</span><span class="pk-lab">PLAYLIST</span></button>
       <button id="eqBtn" class="preset-key" aria-label="Trocar o preset do equalizador"><span class="pk-ico">EQ</span><span class="pk-lab" id="eqLab">POWERFUL</span></button>
       <button id="audioBtn" class="preset-key" aria-label="Abrir o menu de áudio"><span class="pk-ico">♪</span><span class="pk-lab">AUDIO</span></button>
       <button id="colorBtn" class="preset-key" aria-label="Trocar a cor da iluminação"><span class="pk-ico">◐</span><span class="pk-lab">COLOR</span></button>
@@ -3896,16 +3897,16 @@
     { name: "KID PANDA · WALKING DEAD", genre: "DUBSTEP · CC BY-NC-SA",
       url: "https://archive.org/download/eph033KidPanda-BassFactory/10-WalkingDead.ogg" }
   ];
-  var playlist = AUTO_PLAYLIST, trackIndex = 0;
+  var playlist = [], trackIndex = -1;
   var userPlaylist = [], userIndex = -1, autoIndex = 0;
   var appPlaylist = [], appIndex = 0;   // biblioteca do aparelho (APK)
   var autoStarted = false, autoFailCount = 0, autoLoadTimer = 0;
-  var hasTrack = true;
+  var hasTrack = false;
   var seeking = false;
 
   /* estado do rádio, nos termos de um Pioneer DEH/MIXTRAX de verdade */
   var radioOn = true;
-  var source = "PLAYLIST";            // PLAYLIST / USB / BT / AUX / TUNER
+  var source = "OFF";                 // OFF (silêncio) / APP / PLAYLIST / USB / BT / AUX / TUNER
   var band = "FM1", freqFM = 98.5, freqAM = 890;
   var volume = 38;                    // escala Pioneer: 0 a 62
   var muted = false;
@@ -3928,7 +3929,7 @@
   var subLevel = 0;                   // -24 a +6 dB
   var hpfCutoff = 80;                 // 0 = OFF, senão idem sub
   var balance = 0, fader = 0;         // -15 a +15
-  var sla = { APP: 0, PLAYLIST: 0, USB: 0, BT: 0, AUX: 0, TUNER: 0 };
+  var sla = { OFF: 0, APP: 0, PLAYLIST: 0, USB: 0, BT: 0, AUX: 0, TUNER: 0 };
   var srtrv = 0;                      // Sound Retriever: OFF / 1 / 2
   var mixtrax = false;
   var repeatMode = "ALL", randomMode = false;
@@ -4573,7 +4574,8 @@
       el.lcdTotal.textContent = fmtPioneer(audioEl.duration);
     } else {
       el.lcdTrk.textContent = "";
-      setTitle(source === "APP" ? "APP · PERMITIR MÚSICAS DO APARELHO"
+      setTitle(source === "OFF" ? "DESLIGADO · ESCOLHA SRC, BAND OU PLAYLIST"
+        : source === "APP" ? "APP · PERMITIR MÚSICAS DO APARELHO"
         : source === "PLAYLIST" ? "PLAYLIST · TOQUE PLAY"
         : source === "USB" ? "NO DEVICE · TOQUE USB P/ ESCOLHER A MÚSICA"
         : source === "BT" ? "BLUETOOTH · ESCOLHA A MÚSICA NO USB"
@@ -4613,9 +4615,15 @@
     el.lcdPlayIco.textContent = playing ? "▶" : hasTrack ? "❚❚" : "■";
     hintEl.textContent = playing
       ? "Sub pulsando nos graves fortes"
-      : (source === "PLAYLIST" || source === "APP") && !autoStarted
-        ? "Toque na tela ou no PLAY · playlist de graves automática"
+      : source === "OFF"
+        ? "Rádio silenciado · escolha SRC, BAND ou PLAYLIST"
         : "Arraste para girar um pouco";
+    var plBtn = document.getElementById("playlistBtn");
+    if (plBtn) {
+      plBtn.classList.toggle("on", source === "PLAYLIST");
+      plBtn.setAttribute("aria-pressed",
+        source === "PLAYLIST" ? "true" : "false");
+    }
   }
 
   /* ---------- playlist / transporte ---------- */
@@ -4686,6 +4694,10 @@
   }
   function playPause() {
     if (!radioOn) { powerOn(); return; }
+    if (source === "OFF") {
+      toast("SOURCE", "DESLIGADO", "ESCOLHA SRC, BAND OU PLAYLIST");
+      return;
+    }
     ensureAudio();
     if (source === "TUNER") {
       stationPaused = !stationPaused;
@@ -4708,7 +4720,7 @@
     } else audioEl.pause();
   }
   function skip(dir) {
-    if (!radioOn) return;
+    if (!radioOn || source === "OFF") return;
     ensureAudio();
     if (source === "TUNER") {
       if (band === "AM") {
@@ -4826,7 +4838,15 @@
       if (hasTrack) audioEl.pause();
     }
     source = next;
-    if (next === "PLAYLIST") {
+    if (next === "OFF") {
+      if (hasTrack) audioEl.pause();
+      if (typeof unloadStream === "function") unloadStream();
+      playlist = [];
+      hasTrack = false;
+      trackIndex = -1;
+      autoStarted = false;
+      buildPlaylist();
+    } else if (next === "PLAYLIST") {
       playlist = AUTO_PLAYLIST;
       autoStarted = true;
       buildPlaylist();
@@ -4872,6 +4892,7 @@
       source === "TUNER" ? (band === "AM" ? freqAM + " kHz"
         : currentStation() ? currentStation().name
         : freqFM.toFixed(1) + " MHz")
+      : source === "OFF" ? "SILENCIADO"
       : hasTrack && playlist[trackIndex] ? playlist[trackIndex].name : "NO DEVICE");
   }
   function powerOff() {
@@ -5204,6 +5225,12 @@
     if (menuOpen) { menuPress(); return; }
     playPause();
   });
+  document.getElementById("playlistBtn").addEventListener("click", function () {
+    ensureAudio();
+    if (source === "PLAYLIST") { setSource("OFF"); return; }
+    if (!radioOn) powerOn();
+    setSource("PLAYLIST");
+  });
   document.getElementById("prevBtn").addEventListener("click", function () {
     if (menuOpen) { menuStep(-1); return; }
     skip(-1);
@@ -5378,7 +5405,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.2";
+  var APP_VERSION = "2026.12.19.3";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -5505,8 +5532,24 @@
   });
   function onAppPermission(granted) {
     if (granted) {
-      autoStarted = true;
-      loadAppLibrary(true);
+      /* permissão concedida não toca sozinha: só entra tocando se
+         ele já escolheu a fonte APP no SRC */
+      if (source === "APP") { autoStarted = true; loadAppLibrary(true); }
+      else {
+        try {
+          var list = JSON.parse(
+            window.SubwooferApp.getLibraryJson() || "[]");
+          appPlaylist = list.filter(function (t) { return t && t.url; })
+            .map(function (t) {
+              var title = (t.title || t.name || "FAIXA").toString();
+              var artist = (t.artist || "").toString();
+              return { url: t.url, name: (artist &&
+                artist !== "<unknown>" ? artist + " · " + title
+                : title).toUpperCase() };
+            });
+        } catch (e) {}
+        document.getElementById("appPermBtn").hidden = true;
+      }
     } else {
       document.getElementById("appPermBtn").hidden = false;
       toast("APP", "SEM PERMISSÃO", "TOQUE EM PERMITIR MÚSICAS");
@@ -5517,22 +5560,28 @@
     onAppPermission(!!(e && e.detail && e.detail.granted));
   });
 
-  /* abre na playlist automática: faixa carregada (só metadados),
-     nome no LCD e o primeiro toque na tela ou no PLAY inicia —
-     autoplay com som é bloqueado pelo navegador */
+  /* abre SILENCIADO: nenhuma fonte escolhida, nada carregado nem
+     tocando, sub parado. Só toca quando ele escolher — SRC
+     (APP/playlist/USB), BAND (rádio), botão PLAYLIST ou arquivo.
+     No APK, a biblioteca só é lida em silêncio se já houver
+     permissão; sem permissão, nada é pedido na abertura. */
   buildPlaylist();
-  loadTrack(0, false);
   if (inApp()) {
     var appGranted = false;
     try { appGranted = !!window.SubwooferApp.hasPermission(); } catch (e) {}
-    if (appGranted) loadAppLibrary(false);
-    else {
-      source = "APP";
-      playlist = appPlaylist;
-      hasTrack = false;
-      trackIndex = -1;
-      buildPlaylist();
-      document.getElementById("appPermBtn").hidden = false;
+    if (appGranted) {
+      try {
+        var appList = JSON.parse(
+          window.SubwooferApp.getLibraryJson() || "[]");
+        appPlaylist = appList.filter(function (t) { return t && t.url; })
+          .map(function (t) {
+            var title = (t.title || t.name || "FAIXA").toString();
+            var artist = (t.artist || "").toString();
+            return { url: t.url, name: (artist &&
+              artist !== "<unknown>" ? artist + " · " + title
+              : title).toUpperCase() };
+          });
+      } catch (e) {}
     }
   }
   refreshDisplay();
@@ -5543,18 +5592,6 @@
         setTone(parseInt(b.getAttribute("data-hz"), 10) || 0);
       });
     });
-  document.addEventListener("pointerdown", function (e) {
-    if (updateBlocked || autoStarted ||
-        (source !== "PLAYLIST" && source !== "APP") || !radioOn) return;
-    if (!audioEl.paused) return;
-    var t = e.target;
-    if (t && t.closest && t.closest(
-        "button, input, select, textarea, .sheet, #radio, #playlist")) return;
-    autoStarted = true;
-    ensureAudio();
-    var p = audioEl.play();
-    if (p && p.catch) p.catch(function () { setPlayingUI(false); });
-  }, true);
   updateClock();
 
   /* ================= gravação vertical (TikTok) =================

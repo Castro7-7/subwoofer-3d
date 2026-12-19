@@ -8,7 +8,7 @@ Subwoofer 3D realista que reage à sua música, com rádio Pioneer funcional, te
 
 ## Playlist automática de graves
 
-Ao abrir, o Pioneer entra na fonte **PLAYLIST**: toque na tela ou no PLAY e as faixas tocam uma atrás da outra (PREV/NEXT troca, fim da faixa pula sozinho, repeat/random no menu FUNCTION). São faixas Creative Commons de netlabels, servidas pelo archive.org — nada de música comercial embutida.
+Ao abrir, o Pioneer começa **silenciado**, sem fonte escolhida. Para ouvir a playlist, toque no botão **PLAYLIST** na fileira de teclas do rádio (tocar de novo sai dela): as faixas tocam uma atrás da outra (PREV/NEXT troca, fim da faixa pula sozinho, repeat/random no menu FUNCTION). Rádio real é no BAND, suas músicas no USB/AUX ou na fonte APP do APK pelo SRC. São faixas Creative Commons de netlabels, servidas pelo archive.org — nada de música comercial embutida.
 
 - Kid Panda — Bass Factory, Dark Soul, Walking Dead (Ephedrina Netlabel, CC BY-NC-SA 3.0)
 - Toronto Is Broken — Kusanagi, Get Up (IDMf Netlabel, CC BY-SA 3.0)
@@ -25,7 +25,7 @@ O app confere `version.json` ao abrir, a cada 5 minutos e ao voltar pra tela. Se
 Para forçar uma atualização numa publicação nova, subir os três juntos para a mesma versão nova:
 
 1. `APP_VERSION` no `index.html`
-2. o cache do `sw.js` (ex.: `subwoofer-3d-v16`)
+2. o cache do `sw.js` (ex.: `subwoofer-3d-v17`)
 3. `version` e `required` no `version.json`
 
 Quem estiver numa versão anterior cai na tela de atualização e só volta depois de atualizar.
