@@ -22,9 +22,9 @@ Suas músicas do aparelho continuam no USB/AUX, e as rádios reais no BAND/FM.
 
 Arraste o dedo para a **esquerda sobre o rádio** (na faixa preta, fora dos botões e do botão giratório): a tela desliza para a aba de músicas, com **lupa de pesquisa** no topo filtrando por título/artista. No APK, a lista traz **todas as músicas do aparelho** pela permissão de mídia, sem procurar nos arquivos; a playlist de graves online e as importadas também aparecem. Toque numa música para tocar na hora (PREV/NEXT e fim de faixa seguem a lista, faixa atual destacada). Arrastar de volta, botão voltar e toque fora fecham. Abrir a aba não toca nada sozinho. No navegador, todas as músicas do aparelho não são acessíveis — só no APK com permissão.
 
-## Fumaça pressionada pelo grave
+## Fumaça de sub queimando
 
-Na engrenagem, **Fumaça** liga/desliga (com slider de intensidade) uma fumaça fina em volta do sub, pressionada pelo grave de verdade: a que está em cima sobe com a pancada, a do lado se afasta, grave contínuo mantém o fluxo e a turbulência, e sem música ela só deriva e dissipa. É um único sistema de partículas adaptativo (cai a contagem se o fps cair), salvo no aparelho junto das outras predefinições.
+Na engrenagem, **Fumaça** liga/desliga (com slider de intensidade) a fumaça como nos vídeos reais: ela não sai da frente do cone — escapa pelas janelas da cesta, pelo vão da bobina e ao redor do ímã, em filetes de vários pontos ao mesmo tempo. Núcleo denso branco perto da origem e véus finos cinza-azulados subindo em "S". A emissão pulsa com a fase do cone: recolhendo, expele a coluna espessa; avançando, sobram fios finos; a nuvem sobe por convecção e dissipa, com brilho laranja discreto da bobina quente tingindo a base. Parado, a fumaça densa desce/escorre devagar. Sistema de partículas adaptativo (cai a contagem se o fps cair), salvo no aparelho junto das outras predefinições.
 
 ## Atualização forçada
 

@@ -1140,7 +1140,7 @@
   <div class="value-row">
     <span class="ctl-label">Fumaça <span class="word" id="smokeWord">Ligada</span></span>
     <button id="smokeToggle" class="toggle-btn" aria-pressed="true"
-            aria-label="Ligar ou desligar a fumaça densa em filetes do sub">
+            aria-label="Ligar ou desligar a fumaça que escapa pelas janelas da cesta do sub">
       <span class="knob" aria-hidden="true"></span>
     </button>
   </div>
@@ -1169,10 +1169,10 @@
   <p>Mole excursiona mais; pancada seca sobe e volta rápido, sem balanço.
      A tremida segue a velocidade do cone: grave forte vibra a parte de
      cima e o nome com desfoque de movimento (o contorno duplica, como
-     foto de quem passa correndo), fraco volta nítido. A fumaça densa
-     sai em filetes de dentro e debaixo do sub: grave forte empurra e
-     ejeta, cone recolhendo puxa ela pra baixo, parado ela escorre
-     devagar. Tudo vale na hora.</p>
+     foto de quem passa correndo), fraco volta nítido. A fumaça escapa pelas
+     janelas da cesta e ao redor da bobina: cone recolhendo expele
+     a coluna densa, avançando sobram fios finos, e a nuvem sobe
+     por convecção com brilho laranja da bobina na base. Tudo vale na hora.</p>
 </section>
 
 <section id="editPanel" class="sheet" aria-label="Modo edição: variação, nome e grade de subs">
@@ -3656,70 +3656,82 @@
     savePrefs();
   }
 
-  /* ================= fumaça densa em filetes =================
-     Fios contínuos de fumaça, não baforadas soltas: cada partícula
-     pertence a um FILETE (strand) com emissor fixo — dentro da
-     cesta/centro, embaixo do sub (ímã/bobina) ou em volta da
-     borda — e nasce encadeada atrás da anterior do mesmo fio, com
-     textura suave sobreposta: lê como linha densa de fumaça.
-     Um único THREE.Points (1 draw call), arrays pré-alocados,
-     zero alocação por quadro, blending NORMAL em grafite claro
-     (mistura em direção ao cinza: sem flash prata, sem preto).
-     Física: a pressão do cone empurra p/ fora/cima tremendo com
-     o grave; a retração do cone puxa e acelera a descida da
-     fumaça de cima; parado, a fumaça densa desce/escorre devagar
-     pelas laterais e por baixo. Embaixo, grave forte ejeta
-     rápido p/ fora/baixo; parado, escorre lento. Contagem
-     adaptativa por grade e degrau de desempenho. */
+  /* ================= fumaça real de sub queimando =================
+     Referência (vídeos reais): a fumaça NÃO sai da frente do cone.
+     Ela escapa pelas JANELAS da cesta, pelo vão entre suspensão/
+     aranha e bobina e ao redor do ímã — vários filetes de pontos
+     diferentes ao mesmo tempo. Duas camadas: núcleo denso branco
+     quase opaco perto da origem + véus finos cinza-azulados que
+     sobem torcendo em "S" e se desfazem, sem anéis definidos.
+     Emissão pulsante sincronizada com o cone: quando ele RECOLHE,
+     a fumaça é expelida com força pelas janelas (coluna espessa);
+     quando avança p/ fora, a emissão enfraquece e sobram fios
+     finos. A nuvem já emitida continua subindo por convecção e
+     dissipando, com névoa residual acima; parado, a fumaça densa
+     desce/escorre devagar. Brilho laranja discreto dentro das
+     janelas (bobina incandescente) tinge só a base.
+     Otimizado: 2 draw calls (fumaça + brilho), arrays pré-alocados,
+     zero alocação por quadro, contagem adaptativa. */
   var SMOKE_STRANDS = 72;
-  var SMOKE_PER = 14;                       // partículas por filete
+  var SMOKE_PER = 16;                       // partículas por filete
   var SMOKE_MAX = SMOKE_STRANDS * SMOKE_PER;
   var smokePos = new Float32Array(SMOKE_MAX * 3);
   var smokeVel = new Float32Array(SMOKE_MAX * 3);
   var smokeSizeAttr = new Float32Array(SMOKE_MAX);
   var smokeAlphaAttr = new Float32Array(SMOKE_MAX);
+  var smokeCoreAttr = new Float32Array(SMOKE_MAX);
+  var smokeHeatAttr = new Float32Array(SMOKE_MAX);
   var smokeSeedAttr = new Float32Array(SMOKE_MAX);
   var smokeAge = new Float32Array(SMOKE_MAX);
   var smokeLife = new Float32Array(SMOKE_MAX);
   var smokeBaseSize = new Float32Array(SMOKE_MAX);
+  var smokeBirth = new Float32Array(SMOKE_MAX);
   var smokeSubIdx = new Uint16Array(SMOKE_MAX);
-  /* por filete: tipo de emissor (0 centro/cesta, 1 embaixo,
-     2 borda), ângulo, raio, altura e fase próprios — o fio nasce
-     sempre do mesmo ponto, como vazando do componente */
+  /* por filete: tipo de emissor (0 janela da cesta, 1 vão da
+     aranha/bobina, 2 vão do ímã), ângulo, raio, altura e fase */
   var strandType = new Uint8Array(SMOKE_STRANDS);
   var strandAng = new Float32Array(SMOKE_STRANDS);
   var strandRad = new Float32Array(SMOKE_STRANDS);
   var strandH = new Float32Array(SMOKE_STRANDS);
   var strandPhase = new Float32Array(SMOKE_STRANDS);
-  var smokePressure = 0;      // envelope da pressão do cone (0..1)
-  var smokeSuck = 0;          // retração do cone agora (0..1)
+  var smokePressure = 0;      // compat: intensidade da emissão (0..1)
+  var smokeSuck = 0;          // compat: recolhimento do cone (0..1)
+  var smokeEmit = 0.14;       // emissão agora (pulsa com a fase)
+  var smokeHeat = 0;          // bobina quente (sobe devagar, esfria devagar)
+  var smokeRetract = 0, smokeAdvance = 0;
+  var smokeEmitRetract = 0, smokeEmitAdvance = 0;   // métricas por fase
+  var smokeYoungAlpha = 0;
   var smokeTime = 0;
   var smokeActive = 0;
   var smokeMeanUp = 0, smokeMeanOut = 0, smokeMeanSpeed = 0;
-  /* métricas por região p/ conferência: acima do cone, embaixo */
   var smokeAboveUp = 0, smokeAboveVy = 0;
   var smokeBelowSpeed = 0, smokeBelowOut = 0, smokeBelowVy = 0;
-  var smokeRngState = 22222;
-  function smokeRand() {       // LCG próprio: respawn sem Math.random quente
+  var smokeRngState = 987654321;
+  function smokeRand() {
     smokeRngState = (smokeRngState * 1664525 + 1013904223) >>> 0;
     return smokeRngState / 4294967296;
   }
   for (var stInit = 0; stInit < SMOKE_STRANDS; stInit++) {
-    var stFrac = stInit / SMOKE_STRANDS;
-    /* ~1/3 dentro da cesta/centro, ~1/3 embaixo, ~1/3 na borda,
-       intercalados p/ cobrir a volta toda em cada região */
-    strandType[stInit] = stInit % 3;
-    strandAng[stInit] = stFrac * Math.PI * 2 +
-      (smokeRand() - 0.5) * 0.35;
-    if (strandType[stInit] === 0) {          // dentro da cesta/centro
-      strandRad[stInit] = 0.10 + smokeRand() * 0.55;
-      strandH[stInit] = 0.05 + smokeRand() * 0.30;
-    } else if (strandType[stInit] === 1) {   // embaixo: ímã/bobina
-      strandRad[stInit] = 0.25 + smokeRand() * 0.80;
-      strandH[stInit] = -1.02 - smokeRand() * 0.38;
-    } else {                                  // em volta da borda
-      strandRad[stInit] = 1.42 + smokeRand() * 0.38;
-      strandH[stInit] = 0.18 + smokeRand() * 0.30;
+    /* metade nas janelas da cesta, resto no vão da bobina e do ímã */
+    strandType[stInit] = stInit < 36 ? 0 : stInit < 56 ? 1 : 2;
+    if (strandType[stInit] === 0) {
+      /* janelas entre os 8 raios (raios a cada 45° + 22,5°):
+         centros das janelas nos múltiplos de 45°, com jitter */
+      var win = stInit % 8;
+      strandAng[stInit] = win * Math.PI / 4 +
+        (smokeRand() - 0.5) * 0.42;
+      strandRad[stInit] = 1.38 + smokeRand() * 0.30;
+      strandH[stInit] = -0.02 - smokeRand() * 0.40;
+    } else if (strandType[stInit] === 1) {
+      /* vão entre aranha/suspensão e bobina de cobre */
+      strandAng[stInit] = smokeRand() * Math.PI * 2;
+      strandRad[stInit] = 0.70 + smokeRand() * 0.38;
+      strandH[stInit] = -0.16 - smokeRand() * 0.42;
+    } else {
+      /* ao redor do ímã, escapando por baixo da cesta */
+      strandAng[stInit] = smokeRand() * Math.PI * 2;
+      strandRad[stInit] = 1.04 + smokeRand() * 0.26;
+      strandH[stInit] = -0.60 - smokeRand() * 0.24;
     }
     strandPhase[stInit] = smokeRand() * Math.PI * 2;
   }
@@ -3727,15 +3739,17 @@
     var c = document.createElement("canvas");
     c.width = c.height = 128;
     var g = c.getContext("2d");
-    /* núcleo denso e borda dissolvendo: sobrepostas ao longo do
-       fio, as partículas fundem numa linha contínua de fumaça */
-    var blobs = [[64, 64, 56, 0.95], [46, 54, 34, 0.66], [84, 52, 30, 0.60],
-                 [52, 84, 32, 0.58], [82, 82, 28, 0.54], [64, 42, 26, 0.50]];
+    /* baforada irregular: núcleo denso e bordas dissolvendo em
+       lóbulos assimétricos — sobrepostas ao longo do fio fundem
+       numa coluna contínua sem contorno de anel */
+    var blobs = [[64, 64, 54, 0.98], [44, 52, 36, 0.72], [86, 50, 31, 0.64],
+                 [50, 86, 34, 0.62], [84, 84, 29, 0.56], [64, 38, 27, 0.52],
+                 [36, 72, 24, 0.45], [94, 70, 22, 0.42]];
     for (var i = 0; i < blobs.length; i++) {
       var b = blobs[i];
       var grad = g.createRadialGradient(b[0], b[1], 0, b[0], b[1], b[2]);
       grad.addColorStop(0, "rgba(255,255,255," + b[3] + ")");
-      grad.addColorStop(0.5, "rgba(255,255,255," + (b[3] * 0.52) + ")");
+      grad.addColorStop(0.45, "rgba(255,255,255," + (b[3] * 0.55) + ")");
       grad.addColorStop(1, "rgba(255,255,255,0)");
       g.fillStyle = grad;
       g.fillRect(0, 0, 128, 128);
@@ -3744,6 +3758,7 @@
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
+  var smokeTexShared = smokeTexture();
   var smokeGeo = new THREE.BufferGeometry();
   smokeGeo.setAttribute("position",
     new THREE.BufferAttribute(smokePos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -3751,37 +3766,46 @@
     new THREE.BufferAttribute(smokeSizeAttr, 1).setUsage(THREE.DynamicDrawUsage));
   smokeGeo.setAttribute("aAlpha",
     new THREE.BufferAttribute(smokeAlphaAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("aCore",
+    new THREE.BufferAttribute(smokeCoreAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("aHeat",
+    new THREE.BufferAttribute(smokeHeatAttr, 1).setUsage(THREE.DynamicDrawUsage));
   smokeGeo.setAttribute("aSeed",
     new THREE.BufferAttribute(smokeSeedAttr, 1));
   var smokeMat = new THREE.ShaderMaterial({
     uniforms: {
-      uTex: { value: smokeTexture() },
+      uTex: { value: smokeTexShared },
       uScale: { value: 1000 },
-      uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0xb0b8c2) }
+      uTime: { value: 0 }
     },
     vertexShader:
-      "attribute float aSize;\nattribute float aAlpha;\nattribute float aSeed;\n" +
+      "attribute float aSize;\nattribute float aAlpha;\n" +
+      "attribute float aCore;\nattribute float aHeat;\nattribute float aSeed;\n" +
       "uniform float uScale;\nuniform float uTime;\n" +
-      "varying float vAlpha;\nvarying float vRot;\n" +
+      "varying float vAlpha;\nvarying float vCore;\n" +
+      "varying float vHeat;\nvarying float vRot;\n" +
       "void main(){\n" +
-      "  vAlpha = aAlpha;\n" +
-      "  float spin = 0.03 + fract(aSeed * 7.13) * 0.07;\n" +
+      "  vAlpha = aAlpha; vCore = aCore; vHeat = aHeat;\n" +
+      "  float spin = 0.05 + fract(aSeed * 7.13) * 0.11;\n" +
       "  vRot = aSeed * 6.2831 + uTime * spin * (fract(aSeed * 3.7) > 0.5 ? 1.0 : -1.0);\n" +
       "  vec4 mv = modelViewMatrix * vec4(position, 1.0);\n" +
-      "  gl_PointSize = clamp(aSize * uScale / max(0.1, -mv.z), 1.0, 300.0);\n" +
+      "  gl_PointSize = clamp(aSize * uScale / max(0.1, -mv.z), 1.0, 340.0);\n" +
       "  gl_Position = projectionMatrix * mv;\n" +
       "}",
     fragmentShader:
-      "uniform sampler2D uTex;\nuniform vec3 uColor;\n" +
-      "varying float vAlpha;\nvarying float vRot;\n" +
+      "uniform sampler2D uTex;\n" +
+      "varying float vAlpha;\nvarying float vCore;\n" +
+      "varying float vHeat;\nvarying float vRot;\n" +
       "void main(){\n" +
       "  vec2 uv = gl_PointCoord - 0.5;\n" +
       "  float cs = cos(vRot), sn = sin(vRot);\n" +
       "  uv = mat2(cs, -sn, sn, cs) * uv + 0.5;\n" +
       "  float a = texture2D(uTex, uv).a * vAlpha;\n" +
       "  if (a < 0.003) discard;\n" +
-      "  gl_FragColor = vec4(uColor, a);\n" +
+      /* véu cinza-azulado -> núcleo branco -> base tingida de laranja */
+      "  vec3 col = mix(vec3(0.56, 0.64, 0.72), vec3(0.96, 0.97, 0.98), vCore);\n" +
+      "  col = mix(col, vec3(1.0, 0.42, 0.12), clamp(vHeat, 0.0, 0.65));\n" +
+      "  gl_FragColor = vec4(col, a);\n" +
       "}",
     transparent: true,
     depthWrite: false,
@@ -3790,62 +3814,113 @@
   });
   var smokePoints = new THREE.Points(smokeGeo, smokeMat);
   smokePoints.frustumCulled = false;
-  smokePoints.renderOrder = 4;   // depois dos fantasmas do borrão
+  smokePoints.renderOrder = 4;
   smokePoints.visible = false;
   scene.add(smokePoints);
 
+  /* brilho laranja dentro das janelas: bobina incandescente.
+     Um ponto suave por emissor, aditivo e discreto, pulsando com
+     o calor e com a emissão — ligado ao mesmo toggle/intensidade */
+  var glowPos = new Float32Array(SMOKE_STRANDS * 3);
+  var glowSizeAttr = new Float32Array(SMOKE_STRANDS);
+  var glowAlphaAttr = new Float32Array(SMOKE_STRANDS);
+  var glowGeo = new THREE.BufferGeometry();
+  glowGeo.setAttribute("position",
+    new THREE.BufferAttribute(glowPos, 3).setUsage(THREE.DynamicDrawUsage));
+  glowGeo.setAttribute("aSize",
+    new THREE.BufferAttribute(glowSizeAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  glowGeo.setAttribute("aAlpha",
+    new THREE.BufferAttribute(glowAlphaAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  var glowMat = new THREE.ShaderMaterial({
+    uniforms: { uTex: { value: smokeTexShared }, uScale: { value: 1000 } },
+    vertexShader:
+      "attribute float aSize;\nattribute float aAlpha;\nuniform float uScale;\n" +
+      "varying float vAlpha;\n" +
+      "void main(){\n  vAlpha = aAlpha;\n" +
+      "  vec4 mv = modelViewMatrix * vec4(position, 1.0);\n" +
+      "  gl_PointSize = clamp(aSize * uScale / max(0.1, -mv.z), 1.0, 220.0);\n" +
+      "  gl_Position = projectionMatrix * mv;\n}",
+    fragmentShader:
+      "uniform sampler2D uTex;\nvarying float vAlpha;\n" +
+      "void main(){\n" +
+      "  float a = texture2D(uTex, gl_PointCoord).a * vAlpha;\n" +
+      "  if (a < 0.003) discard;\n" +
+      "  gl_FragColor = vec4(vec3(1.0, 0.38, 0.08), a);\n}",
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending
+  });
+  var glowPoints = new THREE.Points(glowGeo, glowMat);
+  glowPoints.frustumCulled = false;
+  glowPoints.renderOrder = 3;
+  glowPoints.visible = false;
+  scene.add(glowPoints);
+
   function smokeTargetCount() {
     if (!smokeOn || smokeAmount <= 0) return 0;
-    var base = subCount > 12 ? 360 : subCount > 4 ? 480
-      : subCount > 1 ? 640 : 720;
+    var base = subCount > 12 ? 416 : subCount > 4 ? 576
+      : subCount > 1 ? 768 : 896;
     var tierScale = [1, 0.78, 0.55, 0.38][perfTier] || 1;
-    /* arredonda p/ filetes inteiros: fio cortado no meio lê quebrado */
     var strands = Math.round(base * tierScale *
       Math.min(1.25, smokeAmount) / SMOKE_PER);
     return Math.max(SMOKE_PER,
       Math.min(SMOKE_MAX, strands * SMOKE_PER));
   }
-  /* nasce no emissor do seu filete, encadeada: na inicialização a
-     idade vem escalonada pela posição no fio e a partícula já
-     nasce adiantada ao longo do caminho, então o fio já existe
-     formado na primeira tela em vez de ir crescendo do zero */
+  /* posição de um emissor no mundo (base ortonormal do eixo do cone) */
+  function smokeEmitterPos(e, ang, rad, h, out) {
+    var trot = e.inner.rotation.x;
+    var ay = Math.cos(trot), az = Math.sin(trot);
+    var ca = Math.cos(ang) * rad, sa = Math.sin(ang) * rad;
+    out[0] = e.wrap.position.x + ca;
+    out[1] = e.wrap.position.y + ay * h + Math.sin(trot) * sa;
+    out[2] = e.wrap.position.z + az * h - Math.cos(trot) * sa;
+    out[3] = ay; out[4] = az; out[5] = trot;
+  }
+  var smokeTmp = [0, 0, 0, 0, 0, 0];
+  /* nasce no emissor do seu filete. A força do nascimento guarda a
+     fase do cone: nascida no recolhimento, sai como coluna densa;
+     nascida no avanço, sai como fio fino. Na inicialização a idade
+     vem escalonada e a partícula já nasce adiantada no caminho. */
   function smokeRespawn(i, stagger) {
     var strand = i % SMOKE_STRANDS;
     var slot = (i / SMOKE_STRANDS) | 0;
     var si = Math.min(subs.length - 1, smokeSubIdx[i]);
     var e = subs[si];
-    var trot = e.inner.rotation.x;
-    var ay = Math.cos(trot), az = Math.sin(trot);   // eixo do cone
     var type = strandType[strand];
-    var ang = strandAng[strand] + (smokeRand() - 0.5) * 0.06;
-    var rad = strandRad[strand] * (0.92 + smokeRand() * 0.16);
-    var h = strandH[strand] + (smokeRand() - 0.5) * 0.08;
-    var ca = Math.cos(ang) * rad, sa = Math.sin(ang) * rad;
-    /* base ortonormal: U=(1,0,0), V=(0,sin,-cos) p/ eixo (0,cos,sin) */
-    var px = e.wrap.position.x + ca;
-    var py = e.wrap.position.y + ay * h + Math.sin(trot) * sa;
-    var pz = e.wrap.position.z + az * h - Math.cos(trot) * sa;
-    /* velocidade inicial do vazamento: centro/borda sobem de leve
-       p/ fora da cesta, embaixo já escorre p/ baixo e p/ fora */
-    var out0 = type === 1 ? 0.10 : 0.05;
-    var up0 = type === 1 ? -0.16 : 0.20;
+    var ang = strandAng[strand] + (smokeRand() - 0.5) * 0.07;
+    var rad = strandRad[strand] * (0.94 + smokeRand() * 0.12);
+    var h = strandH[strand] + (smokeRand() - 0.5) * 0.07;
+    smokeEmitterPos(e, ang, rad, h, smokeTmp);
+    var px = smokeTmp[0], py = smokeTmp[1], pz = smokeTmp[2];
+    var ay = smokeTmp[3], az = smokeTmp[4], trot = smokeTmp[5];
+    smokeBirth[i] = stagger
+      ? 0.30 + smokeRand() * 0.55
+      : 0.16 + 0.84 * smokeEmit;
+    /* impulso curto p/ FORA da carcaça (radial), mais forte quanto
+       mais densa a emissão; depois a convecção assume */
+    var out0 = (0.16 + 1.30 * smokeBirth[i] * (0.30 + 0.70 * smokeHeat)) *
+      (type === 0 ? 1.0 : type === 1 ? 0.72 : 0.88);
+    var ax0 = type === 2 ? -0.12 : type === 1 ? 0.16 : 0.10;
     var j = i * 3;
-    smokeVel[j] = Math.cos(ang) * out0 + (smokeRand() - 0.5) * 0.02;
-    smokeVel[j + 1] = ay * up0 + Math.sin(trot) * Math.sin(ang) * out0;
-    smokeVel[j + 2] = az * up0 - Math.cos(trot) * Math.sin(ang) * out0;
-    smokeLife[i] = 2.8 + smokeRand() * 1.6;
+    var rdx = Math.cos(ang), rdy = Math.sin(trot) * Math.sin(ang),
+        rdz = -Math.cos(trot) * Math.sin(ang);
+    smokeVel[j] = rdx * out0 + (smokeRand() - 0.5) * 0.03;
+    smokeVel[j + 1] = rdy * out0 + ay * ax0 + (smokeRand() - 0.5) * 0.03;
+    smokeVel[j + 2] = rdz * out0 + az * ax0 + (smokeRand() - 0.5) * 0.03;
+    smokeLife[i] = 3.4 + smokeRand() * 2.4;
     smokeAge[i] = stagger ? (slot / SMOKE_PER) * smokeLife[i] : 0;
     if (stagger && smokeAge[i] > 0) {
-      /* adianta ao longo do escorrimento parado: sobe um pouco,
-         depois a gravidade leve dobra o fio p/ baixo e p/ fora */
       var t = smokeAge[i];
-      px += smokeVel[j] * t * 0.8;
-      py += smokeVel[j + 1] * t * 0.8 - 0.045 * t * t;
-      pz += smokeVel[j + 2] * t * 0.8;
-      smokeVel[j + 1] -= 0.09 * t;
+      px += smokeVel[j] * t * 0.55;
+      py += smokeVel[j + 1] * t * 0.55 + 0.24 * t - 0.018 * t * t;
+      pz += smokeVel[j + 2] * t * 0.55;
+      var damp = Math.exp(-t * 0.55);
+      smokeVel[j] *= damp; smokeVel[j + 2] *= damp;
+      smokeVel[j + 1] = smokeVel[j + 1] * damp + 0.16;
     }
     smokePos[j] = px; smokePos[j + 1] = py; smokePos[j + 2] = pz;
-    smokeBaseSize[i] = 0.20 + smokeRand() * 0.16;
+    smokeBaseSize[i] = 0.23 + smokeRand() * 0.19;
     smokeSeedAttr[i] = smokeRand();
   }
   for (var smInit = 0; smInit < SMOKE_MAX; smInit++) {
@@ -3857,42 +3932,68 @@
   function updateSmoke(dt) {
     var target = smokeTargetCount();
     smokeActive = target;
-    if (!target) { smokePoints.visible = false; return; }
+    if (!target) {
+      smokePoints.visible = false;
+      glowPoints.visible = false;
+      return;
+    }
     smokePoints.visible = true;
+    glowPoints.visible = true;
     smokeTime += dt;
-    /* pressão do cone: velocidade de saída da excursão + corpo do
-       grave; ataque rápido, queda mais lenta (o ar continua depois
-       da pancada). Retração: envelope próprio, rápido dos dois
-       lados — é o cone voltando que puxa a fumaça de cima. */
-    var coneVel = v + tremorV;
-    var pushTarget = clamp01(Math.max(0, coneVel) * 0.42 +
-      driveLevel * 0.62 + bassLevel * 0.30);
-    var tau = pushTarget > smokePressure ? 0.040 : 0.30;
-    smokePressure += (pushTarget - smokePressure) *
-      (1 - Math.exp(-dt / tau));
-    /* sucção só da retração principal do cone (a tremida oscila
-       dos dois lados e saturaria o envelope, cancelando a pressão) */
-    var suckTarget = clamp01(Math.max(0, -v) * 0.16);
-    smokeSuck += (suckTarget - smokeSuck) *
-      (1 - Math.exp(-dt / (suckTarget > smokeSuck ? 0.030 : 0.16)));
-    /* tremida da fumaça segue a tremida do cone/grave sustentado */
+    /* fase do cone: x positivo = cone p/ fora. RECOLHENDO (v<0) a
+       pressão interna expele a fumaça pelas janelas; AVANÇANDO
+       (v>0) a emissão enfraquece. O calor da bobina sobe devagar
+       com o grave e esfria devagar — é ele que faz a fumaça subir
+       por convecção e acende o brilho laranja. */
+    var coneVel = v + tremorV * 0.55;
+    smokeRetract = clamp01(-coneVel * 0.14 + Math.max(0, -x) * 0.9);
+    smokeAdvance = clamp01(coneVel * 0.14);
+    var heatTarget = clamp01(driveLevel * 0.78 + bassLevel * 0.42 +
+      sustainAmp * 0.35);
+    smokeHeat += (heatTarget - smokeHeat) *
+      (1 - Math.exp(-dt / (heatTarget > smokeHeat ? 1.1 : 4.0)));
+    var emitTarget = Math.max(0.05, Math.min(1,
+      0.13 + smokeRetract * (0.48 + 0.52 * smokeHeat) +
+      smokeHeat * 0.10 - smokeAdvance * 0.32));
+    smokeEmit += (emitTarget - smokeEmit) *
+      (1 - Math.exp(-dt / (emitTarget > smokeEmit ? 0.025 : 0.22)));
+    smokePressure = smokeEmit;
+    smokeSuck = smokeRetract;
+    /* métrica por fase: emissão média recolhendo vs avançando */
+    var phaseW = 1 - Math.exp(-dt * 3);
+    if (v < -0.6) smokeEmitRetract += (emitTarget - smokeEmitRetract) * phaseW;
+    if (v > 0.6) smokeEmitAdvance += (emitTarget - smokeEmitAdvance) * phaseW;
     var tremble = clamp01(Math.abs(tremorV) * 0.10 + sustainAmp * 0.8 +
       shakeAmp * 0.6);
-    var drag = Math.exp(-dt * 0.95);
+    var drag = Math.exp(-dt * 0.78);
+    /* taxa de nascimento: no recolhimento os filetes repõem rápido
+       (coluna espessa); no avanço quase param (só fios finos) */
+    var birthRate = 2.0 + 30 * smokeEmit * smokeEmit;
     var sumUp = 0, sumOut = 0, sumSpeed = 0, counted = 0;
     var aUp = 0, aVy = 0, aN = 0, bSp = 0, bOut = 0, bVy = 0, bN = 0;
+    var yAlpha = 0, yN = 0;
     for (var i = 0; i < SMOKE_MAX; i++) {
-      if (i >= target) { smokeAlphaAttr[i] = 0; continue; }
-      /* dono pela grade atual: filetes inteiros por sub */
+      if (i >= target) {
+        smokeAlphaAttr[i] = 0; smokeCoreAttr[i] = 0; smokeHeatAttr[i] = 0;
+        continue;
+      }
       var strand = i % SMOKE_STRANDS;
-      var wantSub = subs.length > 1
-        ? (strand % subs.length) : 0;
+      var wantSub = subs.length > 1 ? (strand % subs.length) : 0;
       if (smokeSubIdx[i] !== wantSub) {
         smokeSubIdx[i] = wantSub;
         smokeRespawn(i, true);
       }
       smokeAge[i] += dt;
-      if (smokeAge[i] >= smokeLife[i]) smokeRespawn(i, false);
+      if (smokeAge[i] >= smokeLife[i]) {
+        /* espera a fase certa p/ renascer: é o que sincroniza a
+           emissão com o recolhimento em vez de vazar contínuo */
+        if (smokeRand() < 1 - Math.exp(-dt * birthRate)) {
+          smokeRespawn(i, false);
+        } else {
+          smokeAlphaAttr[i] = 0; smokeCoreAttr[i] = 0; smokeHeatAttr[i] = 0;
+          continue;
+        }
+      }
       var e = subs[smokeSubIdx[i]];
       var trot = e.inner.rotation.x;
       var ay = Math.cos(trot), az = Math.sin(trot);
@@ -3900,64 +4001,71 @@
       var rx = smokePos[j] - e.wrap.position.x;
       var ry = smokePos[j + 1] - e.wrap.position.y;
       var rz = smokePos[j + 2] - e.wrap.position.z;
-      var h = ry * ay + rz * az;                    // altura no eixo
-      var qx = rx, qy = ry - ay * h, qz = rz - az * h;  // vetor radial
+      var h = ry * ay + rz * az;
+      var qx = rx, qy = ry - ay * h, qz = rz - az * h;
       var d = Math.sqrt(qx * qx + qy * qy + qz * qz) || 0.0001;
-      var type = strandType[strand];
-      /* alcance da pressão: forte sobre/dentro do cone, morre com
-         a distância; embaixo o alcance é o próprio jato de saída */
-      var fall = Math.exp(-Math.max(0, d - 1.15) * 0.80) *
-                 Math.exp(-Math.max(0, h - 1.3) * 0.50);
+      var age = smokeAge[i];
+      var young = Math.exp(-age * 1.35);
       var vx = smokeVel[j], vy = smokeVel[j + 1], vz = smokeVel[j + 2];
-      if (h < -0.55) {
-        /* EMBAIXO do sub, onde treme: grave forte ejeta rápido
-           p/ fora e p/ baixo; parado, só escorre devagar */
-        var ej = smokePressure * Math.exp(-Math.max(0, d - 1.3) * 0.7);
-        var outF = ej * 3.4 + 0.03;
-        vx += (qx / d * outF) * dt;
-        vy += (qy / d * outF - ej * 2.6 - 0.10) * dt;
-        vz += (qz / d * outF) * dt;
-      } else {
-        /* CENTRO/BORDA/ACIMA: pressão empurra p/ fora do eixo e
-           radialmente (a de cima sobe, a do lado afasta); a
-           retração puxa de volta e ACELERA a descida; parado, a
-           gravidade leve faz descer/escorrer lentamente */
-        var axial = (smokePressure * 3.1 - smokeSuck * 2.7) * fall;
-        var radial = (smokePressure * 2.1 - smokeSuck * 0.55) * fall *
-                     Math.min(1, d / 1.3);
-        vx += (qx / d * radial) * dt;
-        vy += (ay * axial + qy / d * radial - 0.30 -
-               smokeSuck * 0.55 * fall) * dt;
-        vz += (az * axial + qz / d * radial) * dt;
+      /* pulso de expulsão perto da carcaça: recolhimento empurra
+         p/ fora; avanço puxa de leve p/ dentro. Longe da origem a
+         nuvem já emitida não sente mais a fase — só convecção */
+      var near = Math.exp(-Math.max(0, d - 1.9) * 0.9) *
+                 Math.exp(-Math.max(0, Math.abs(h + 0.25) - 0.9) * 0.8);
+      var pulseF = (smokeRetract * (0.35 + 0.65 * smokeHeat) * 3.6 -
+                    smokeAdvance * 0.55) * young * near;
+      vx += (qx / d * pulseF) * dt;
+      vy += (qy / d * pulseF) * dt;
+      vz += (qz / d * pulseF) * dt;
+      /* convecção vs escorrimento: bobina quente faz subir cada vez
+         mais rápido conforme envelhece; parado/frio, a fumaça densa
+         desce e escorre devagar */
+      var buoy = (smokeHeat * 0.78 - 0.13) *
+        (0.35 + 0.65 * Math.min(1, age / 1.6));
+      vy += buoy * dt;
+      /* contornando o ímã: perto e embaixo, empurra p/ fora */
+      if (h < -0.45 && d < 1.35) {
+        var contour = (1.35 - d) * 1.9;
+        vx += (qx / d * contour) * dt;
+        vy += (qy / d * contour) * dt;
+        vz += (qz / d * contour) * dt;
       }
-      /* onda do fio: turbulência compartilhada pelo filete (a
-         cadeia ondula junta, como fio de verdade) + tremida fina
-         proporcional ao grave, que faz a fumaça afastar tremendo */
+      /* torção em "S": redemoinho tangencial + onda lateral do
+         filete, crescendo com a idade (véu se desfazendo) */
       var ph = strandPhase[strand];
-      var wave = Math.sin(smokeTime * 1.6 + ph - smokeAge[i] * 2.6);
-      var turb = 0.035 + smokePressure * 0.22;
-      var jit = tremble * 0.85;
-      vx += (Math.sin(smokeTime * 0.8 + ph + h * 1.4) * turb +
-             Math.sin(smokeTime * 31 + ph * 7 + i) * jit * 0.35) * dt;
-      vy += (wave * turb * 0.5 +
-             Math.cos(smokeTime * 27 + ph * 5 + i * 1.3) * jit * 0.30) * dt;
-      vz += (Math.cos(smokeTime * 0.7 + ph * 1.7 + rx * 1.2) * turb +
-             Math.cos(smokeTime * 29 + ph * 9 + i * 0.7) * jit * 0.35) * dt;
+      var swirl = Math.sin(age * 2.1 + ph) *
+        (0.10 + 0.30 * smokeHeat) * Math.min(1, age / 1.2);
+      var tx = -qz / d, tz = qx / d;
+      vx += (tx * swirl +
+             Math.sin(smokeTime * 0.8 + ph + age * 2.4) * 0.05) * dt;
+      vz += (tz * swirl +
+             Math.cos(smokeTime * 0.7 + ph * 1.7 + age * 2.1) * 0.05) * dt;
+      vy += Math.sin(age * 2.8 + ph) * 0.045 * dt;
+      /* tremida fina proporcional ao grave sustentado */
+      var jit = tremble * 0.7 * young;
+      vx += Math.sin(smokeTime * 31 + ph * 7 + i) * jit * 0.35 * dt;
+      vy += Math.cos(smokeTime * 27 + ph * 5 + i * 1.3) * jit * 0.30 * dt;
+      vz += Math.cos(smokeTime * 29 + ph * 9 + i * 0.7) * jit * 0.35 * dt;
       vx *= drag; vy *= drag; vz *= drag;
       smokeVel[j] = vx; smokeVel[j + 1] = vy; smokeVel[j + 2] = vz;
       smokePos[j] += vx * dt;
       smokePos[j + 1] += vy * dt;
       smokePos[j + 2] += vz * dt;
-      if (d > 5.4 || h > 5.5 || h < -4.2) smokeAge[i] = smokeLife[i];
-      var lifeT = smokeAge[i] / smokeLife[i];
-      /* entra rápido, sai devagar: fio contínuo sem pipocar */
-      var env = Math.min(1, lifeT / 0.10) *
-                Math.pow(1 - Math.max(0, lifeT - 0.55) / 0.45, 0.8);
-      /* densa por sobreposição ao longo do fio, alfa por partícula
-         controlado p/ não virar nuvem nem esconder o nome */
-      smokeAlphaAttr[i] = env * 0.20 * Math.min(1.5, smokeAmount) *
-        (type === 1 ? 1.12 : 1);
-      smokeSizeAttr[i] = smokeBaseSize[i] * (0.75 + lifeT * 1.55);
+      if (d > 5.6 || h > 5.8 || h < -4.4) smokeAge[i] = smokeLife[i];
+      var lifeT = Math.min(1, age / smokeLife[i]);
+      /* duas camadas: núcleo denso branco perto da origem (jovem e
+         nascido forte) + véu fino cinza-azulado que cresce e some */
+      var core = smokeBirth[i] * Math.exp(-age * 1.2);
+      var veil = Math.min(1, age / 0.35) *
+        Math.pow(1 - Math.max(0, lifeT - 0.42) / 0.58, 0.75);
+      var alpha = (core * 0.38 + veil * 0.115) *
+        Math.min(1.5, smokeAmount);
+      smokeAlphaAttr[i] = Math.min(0.46, alpha);
+      smokeCoreAttr[i] = clamp01(core * 1.2);
+      /* laranja só na base jovem e com a bobina quente */
+      smokeHeatAttr[i] = clamp01(core * smokeHeat * 0.6);
+      smokeSizeAttr[i] = smokeBaseSize[i] * (0.80 + lifeT * 2.5);
+      if (age < 0.5) { yAlpha += smokeAlphaAttr[i]; yN++; }
       var upAxis = vy * ay + vz * az;
       var outAxis = (vx * qx + vy * qy + vz * qz) / d;
       sumUp += upAxis;
@@ -3981,14 +4089,36 @@
       smokeBelowOut = bOut / bN;
       smokeBelowVy = bVy / bN;
     }
+    smokeYoungAlpha = yN ? yAlpha / yN : 0;
     smokeGeo.setDrawRange(0, target);
     smokeGeo.attributes.position.needsUpdate = true;
     smokeGeo.attributes.aSize.needsUpdate = true;
     smokeGeo.attributes.aAlpha.needsUpdate = true;
-    smokeMat.uniforms.uTime.value = smokeTime;
+    smokeGeo.attributes.aCore.needsUpdate = true;
+    smokeGeo.attributes.aHeat.needsUpdate = true;
+    /* brilho da bobina nos emissores, pulsando com calor + emissão */
+    for (var gi = 0; gi < SMOKE_STRANDS; gi++) {
+      var ge = subs[subs.length > 1 ? (gi % subs.length) : 0];
+      smokeEmitterPos(ge, strandAng[gi], strandRad[gi] * 0.88,
+        strandH[gi], smokeTmp);
+      glowPos[gi * 3] = smokeTmp[0];
+      glowPos[gi * 3 + 1] = smokeTmp[1];
+      glowPos[gi * 3 + 2] = smokeTmp[2];
+      var flick = 0.72 + 0.28 *
+        Math.sin(smokeTime * 17 + strandPhase[gi] * 5);
+      glowAlphaAttr[gi] = (0.012 + 0.16 * smokeHeat * smokeEmit) *
+        Math.min(1.5, smokeAmount) * flick;
+      glowSizeAttr[gi] = 0.40 + 0.30 * smokeHeat;
+    }
+    glowGeo.attributes.position.needsUpdate = true;
+    glowGeo.attributes.aSize.needsUpdate = true;
+    glowGeo.attributes.aAlpha.needsUpdate = true;
     var bufH = renderer.domElement.height || window.innerHeight;
-    smokeMat.uniforms.uScale.value =
-      bufH / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    var pScale = bufH /
+      (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    smokeMat.uniforms.uTime.value = smokeTime;
+    smokeMat.uniforms.uScale.value = pScale;
+    glowMat.uniforms.uScale.value = pScale;
   }
 
   function updateVariantUI() {
@@ -4342,7 +4472,7 @@
     smokeToggle.setAttribute("aria-pressed", smokeOn ? "true" : "false");
     smokeWord.textContent = smokeOn ? "Ligada" : "Desligada";
     smokeVal.textContent = Math.round(smokeAmount * 100) + "%";
-    if (!smokeOn) smokePoints.visible = false;
+    if (!smokeOn) { smokePoints.visible = false; glowPoints.visible = false; }
     lastRenderedX = null;
   }
   smokeToggle.addEventListener("click", function () {
@@ -5986,7 +6116,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.9";
+  var APP_VERSION = "2026.12.19.10";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -8082,12 +8212,15 @@
     get blurSetting() { return blurSetting; },
     get smoke() {
       return { on: smokeOn, amount: smokeAmount, active: smokeActive,
-        pressure: smokePressure, suck: smokeSuck, meanUp: smokeMeanUp,
+        pressure: smokePressure, suck: smokeSuck, emit: smokeEmit,
+        heat: smokeHeat, retract: smokeRetract, advance: smokeAdvance,
+        emitRetract: smokeEmitRetract, emitAdvance: smokeEmitAdvance,
+        youngAlpha: smokeYoungAlpha, meanUp: smokeMeanUp,
         meanOut: smokeMeanOut, meanSpeed: smokeMeanSpeed,
         aboveUp: smokeAboveUp, aboveVy: smokeAboveVy,
         belowSpeed: smokeBelowSpeed, belowOut: smokeBelowOut,
         belowVy: smokeBelowVy, strands: SMOKE_STRANDS,
-        visible: smokePoints.visible };
+        visible: smokePoints.visible, glowVisible: glowPoints.visible };
     },
     setSmoke: function (on, amount) {
       if (typeof on === "boolean") smokeOn = on;
