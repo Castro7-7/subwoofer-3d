@@ -975,6 +975,101 @@
   #appPermBtn{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24vh + 18px);z-index:60;border:0;border-radius:999px;padding:13px 20px;font-size:15px;font-weight:800;background:#7c3aed;color:#fff;box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer}
   #appPermBtn[hidden]{display:none}
   body.clean #appPermBtn{display:none}
+
+  /* ===== aba de musicas (arrastar o radio p/ esquerda) =====
+     Desliza da direita cobrindo a tela, tema preto, lista rolavel
+     e busca no topo. Fechada fica fora da tela e sem toque. */
+  #musicBackdrop{
+    position:fixed;inset:0;z-index:64;background:rgba(0,0,0,.55);
+    opacity:0;pointer-events:none;transition:opacity .3s ease;
+  }
+  #musicBackdrop.show{opacity:1;pointer-events:auto}
+  #musicTab{
+    position:fixed;top:0;right:0;bottom:0;z-index:65;
+    width:min(100%,520px);
+    background:linear-gradient(180deg,#101116,#070708 30%);
+    color:#f4f4f5;display:flex;flex-direction:column;
+    box-shadow:-24px 0 54px rgba(0,0,0,.7),inset 1px 0 0 rgba(255,255,255,.1);
+    transform:translateX(105%);visibility:hidden;
+    transition:transform .34s cubic-bezier(.32,.72,.24,1),visibility 0s .36s;
+    touch-action:pan-y;overscroll-behavior:contain;
+    padding-top:env(safe-area-inset-top,0px);
+  }
+  #musicTab.open{transform:translateX(0);visibility:visible;transition:transform .34s cubic-bezier(.32,.72,.24,1)}
+  #musicTab.dragging{transition:none;visibility:visible}
+  .mt-head{
+    display:flex;align-items:center;gap:10px;
+    padding:14px 14px 10px;flex:none;
+  }
+  #musicBack{
+    width:46px;height:46px;flex:none;border:0;border-radius:50%;
+    background:rgba(255,255,255,.08);color:#fff;font:inherit;
+    font-size:24px;font-weight:800;cursor:pointer;line-height:1;
+    display:grid;place-items:center;
+  }
+  #musicBack:active{background:rgba(255,255,255,.18)}
+  .mt-title{font-size:21px;font-weight:900;letter-spacing:-.01em}
+  .mt-sub{font-size:12px;font-weight:700;color:#9a9da8;margin-top:1px}
+  .mt-search{
+    flex:none;display:flex;align-items:center;gap:9px;
+    margin:2px 14px 10px;padding:0 14px;min-height:50px;
+    background:rgba(255,255,255,.07);border-radius:999px;
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);
+  }
+  .mt-search svg{width:20px;height:20px;fill:#a78bfa;flex:none}
+  #musicSearch{
+    flex:1;min-width:0;border:0;outline:0;background:none;color:#fff;
+    font:inherit;font-size:16px;font-weight:700;
+  }
+  #musicSearch::placeholder{color:#7d8190}
+  #musicSearchClear{
+    border:0;background:none;color:#9a9da8;font:inherit;font-size:18px;
+    font-weight:800;cursor:pointer;padding:6px;display:none;
+  }
+  .mt-note{
+    flex:none;margin:0 16px 8px;font-size:12.5px;font-weight:600;
+    line-height:1.4;color:rgba(228,228,231,.62);
+  }
+  #musicPermBtn{
+    flex:none;margin:0 14px 12px;border:0;border-radius:999px;
+    padding:14px 18px;font:inherit;font-size:15px;font-weight:800;
+    background:#7c3aed;color:#fff;cursor:pointer;
+    box-shadow:0 8px 28px rgba(0,0,0,.55);
+  }
+  #musicPermBtn[hidden]{display:none}
+  #musicList{
+    flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    padding:2px 8px calc(18px + env(safe-area-inset-bottom,0px));
+    touch-action:pan-y;overscroll-behavior:contain;
+  }
+  .mt-section{
+    margin:14px 10px 6px;font-size:11px;font-weight:900;
+    letter-spacing:.18em;color:#9a9da8;text-transform:uppercase;
+  }
+  .mt-item{
+    display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+    border:0;background:none;color:inherit;font:inherit;cursor:pointer;
+    padding:11px 10px;border-radius:14px;min-height:60px;
+  }
+  .mt-item:active{background:rgba(255,255,255,.09)}
+  .mt-item.active{background:rgba(124,58,237,.22);box-shadow:inset 0 0 0 1px rgba(167,139,250,.55)}
+  .mt-ico{
+    width:42px;height:42px;flex:none;border-radius:12px;display:grid;place-items:center;
+    background:rgba(255,255,255,.07);color:#c4b5fd;font-size:16px;
+  }
+  .mt-item.active .mt-ico{background:#7c3aed;color:#fff}
+  .mt-meta{flex:1;min-width:0}
+  .mt-name{
+    font-size:15.5px;font-weight:800;line-height:1.25;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .mt-artist{
+    font-size:12.5px;font-weight:600;color:#9a9da8;margin-top:2px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .mt-dur{flex:none;font-size:12.5px;font-weight:700;color:#9a9da8;font-variant-numeric:tabular-nums}
+  .mt-empty{margin:26px 16px;text-align:center;color:#9a9da8;font-weight:700;font-size:14px;line-height:1.5}
+  body.clean #musicTab,body.clean #musicBackdrop{display:none !important}
 </style>
 <link rel="manifest" href="manifest.json"><meta name="theme-color" content="#000000"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"></head>
 <body>
@@ -1295,8 +1390,29 @@
       <button id="colorBtn" class="preset-key" aria-label="Trocar a cor da iluminação"><span class="pk-ico">◐</span><span class="pk-lab">COLOR</span></button>
     </div>
   </section>
-  <div id="radioHint">Gire = volume · aperte = menu AUDIO · segure SRC = desligar</div>
+  <div id="radioHint">Arraste o rádio p/ esquerda = músicas · gire = volume · segure SRC = desligar</div>
 </div>
+
+
+<div id="musicBackdrop"></div>
+<section id="musicTab" aria-label="Músicas: lista com pesquisa" aria-hidden="true">
+  <div class="mt-head">
+    <button id="musicBack" aria-label="Voltar para o sub e o rádio">‹</button>
+    <div>
+      <div class="mt-title">Músicas</div>
+      <div class="mt-sub" id="musicCount"></div>
+    </div>
+  </div>
+  <div class="mt-search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+    <input id="musicSearch" type="search" placeholder="Pesquisar música ou artista"
+           aria-label="Pesquisar música ou artista" autocomplete="off" enterkeyhint="search">
+    <button id="musicSearchClear" aria-label="Limpar pesquisa">✕</button>
+  </div>
+  <p class="mt-note" id="musicNote"></p>
+  <button id="musicPermBtn" hidden>Permitir músicas do aparelho</button>
+  <div id="musicList" role="list"></div>
+</section>
 
 <div id="updateGate" hidden role="alertdialog" aria-labelledby="updateGateTitle" aria-describedby="updateGateText">
   <div class="update-card">
@@ -4651,6 +4767,7 @@
       plBtn.setAttribute("aria-pressed",
         source === "PLAYLIST" ? "true" : "false");
     }
+    refreshMusicActive();
   }
 
   /* ---------- playlist / transporte ---------- */
@@ -4797,6 +4914,7 @@
     for (var i = 0; i < items.length; i++) {
       items[i].classList.toggle("active", i === trackIndex);
     }
+    refreshMusicActive();
   }
   function buildPlaylist() {
     el.playlistItems.innerHTML = "";
@@ -4829,7 +4947,24 @@
     if (!files.length) return;
     userPlaylist.forEach(function (tr) { URL.revokeObjectURL(tr.url); });
     userPlaylist = files.map(function (f) {
-      return { url: URL.createObjectURL(f), name: f.name.replace(/\.[^.]+$/, "") || f.name };
+      var tr = { url: URL.createObjectURL(f),
+        title: f.name.replace(/\.[^.]+$/, "") || f.name,
+        artist: "", duration: 0 };
+      tr.name = tr.title.toUpperCase();
+      /* duracao p/ lista: le so os metadados, sem tocar */
+      try {
+        var probe = new Audio();
+        probe.preload = "metadata";
+        probe.addEventListener("loadedmetadata", function () {
+          if (isFinite(probe.duration)) {
+            tr.duration = probe.duration;
+            refreshMusicDurations();
+          }
+          probe.removeAttribute("src");
+        });
+        probe.src = tr.url;
+      } catch (e) {}
+      return tr;
     });
     playlist = userPlaylist;
     if (!radioOn) powerOn();
@@ -4946,6 +5081,7 @@
     menuOpen = false; menuEditing = false;
     radioEl.classList.add("off");
     el.playlist.classList.remove("show");
+    closeMusicTab();
     applyAudio(false);
     setPlayingUI(false);
     hintEl.textContent = "Rádio desligado · segure SRC p/ ligar";
@@ -5251,9 +5387,7 @@
     fileInput.click();
   });
   document.getElementById("listBtn").addEventListener("click", function () {
-    if (!playlist.length) { fileInput.click(); return; }
-    buildPlaylist();
-    el.playlist.classList.toggle("show");
+    openMusicTab();
   });
   document.getElementById("muteBtn").addEventListener("click", function () {
     if (!radioOn) { powerOn(); return; }
@@ -5449,7 +5583,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.4";
+  var APP_VERSION = "2026.12.19.5";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -5529,21 +5663,27 @@
       return !!(window.SubwooferApp && window.SubwooferApp.isApp());
     } catch (e) { return false; }
   }
+  function mapAppTracks(list) {
+    return (list || []).filter(function (t) { return t && t.url; })
+      .map(function (t) {
+        var title = (t.title || t.name || "FAIXA").toString();
+        var artist = (t.artist || "").toString();
+        if (artist === "<unknown>") artist = "";
+        return {
+          url: t.url,
+          title: title,
+          artist: artist,
+          duration: t.durationMs ? t.durationMs / 1000 : 0,
+          name: (artist ? artist + " · " + title : title).toUpperCase()
+        };
+      });
+  }
   function loadAppLibrary(autoplay) {
     var list = [];
     try {
       list = JSON.parse(window.SubwooferApp.getLibraryJson() || "[]");
     } catch (e) { list = []; }
-    appPlaylist = list.filter(function (t) { return t && t.url; })
-      .map(function (t) {
-        var title = (t.title || t.name || "FAIXA").toString();
-        var artist = (t.artist || "").toString();
-        return {
-          url: t.url,
-          name: (artist && artist !== "<unknown>"
-            ? artist + " · " + title : title).toUpperCase()
-        };
-      });
+    appPlaylist = mapAppTracks(list);
     document.getElementById("appPermBtn").hidden = true;
     if (!appPlaylist.length) {
       toast("APP", "BIBLIOTECA VAZIA", "NENHUMA MÚSICA NO APARELHO");
@@ -5583,17 +5723,11 @@
         try {
           var list = JSON.parse(
             window.SubwooferApp.getLibraryJson() || "[]");
-          appPlaylist = list.filter(function (t) { return t && t.url; })
-            .map(function (t) {
-              var title = (t.title || t.name || "FAIXA").toString();
-              var artist = (t.artist || "").toString();
-              return { url: t.url, name: (artist &&
-                artist !== "<unknown>" ? artist + " · " + title
-                : title).toUpperCase() };
-            });
+          appPlaylist = mapAppTracks(list);
         } catch (e) {}
         document.getElementById("appPermBtn").hidden = true;
       }
+      buildMusicTab();
     } else {
       document.getElementById("appPermBtn").hidden = false;
       toast("APP", "SEM PERMISSÃO", "TOQUE EM PERMITIR MÚSICAS");
@@ -5617,17 +5751,305 @@
       try {
         var appList = JSON.parse(
           window.SubwooferApp.getLibraryJson() || "[]");
-        appPlaylist = appList.filter(function (t) { return t && t.url; })
-          .map(function (t) {
-            var title = (t.title || t.name || "FAIXA").toString();
-            var artist = (t.artist || "").toString();
-            return { url: t.url, name: (artist &&
-              artist !== "<unknown>" ? artist + " · " + title
-              : title).toUpperCase() };
-          });
+        appPlaylist = mapAppTracks(appList);
       } catch (e) {}
     }
   }
+
+  /* ===== aba de músicas: arrastar o rádio p/ esquerda =====
+     A tela desliza para uma lista com pesquisa no topo: no APK,
+     todas as músicas do aparelho pela ponte (sem procurar nos
+     arquivos); playlist de graves online e importadas também.
+     Abrir a aba não toca nada — só toca ao escolher a música.
+     Arrastar de volta, botão voltar e toque fora fecham. */
+  var musicTabEl = document.getElementById("musicTab");
+  var musicBackdropEl = document.getElementById("musicBackdrop");
+  var musicListEl = document.getElementById("musicList");
+  var musicSearchEl = document.getElementById("musicSearch");
+  var musicTabOpen = false;
+  var musicSuppressClickUntil = 0;
+
+  function normText(t) {
+    return (t || "").toString().toLowerCase()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+  function titleCase(t) {
+    return (t || "").toLowerCase().replace(/(^|[\s·\-–(])(\S)/g,
+      function (m, a, b) { return a + b.toUpperCase(); });
+  }
+  function trackMeta(tr, src) {
+    if (tr.title) return { title: tr.title, artist: tr.artist || "" };
+    var parts = (tr.name || "").split(" · ");
+    if (parts.length > 1)
+      return { title: titleCase(parts.slice(1).join(" · ")),
+               artist: titleCase(parts[0]) };
+    return { title: titleCase(tr.name || "Faixa"), artist: "" };
+  }
+  function fmtDur(sec) {
+    if (!sec || !isFinite(sec) || sec <= 0) return "";
+    sec = Math.round(sec);
+    var m = Math.floor(sec / 60), ss = sec % 60;
+    return m + ":" + (ss < 10 ? "0" : "") + ss;
+  }
+  function appGrantedNow() {
+    if (!inApp()) return false;
+    try { return !!window.SubwooferApp.hasPermission(); }
+    catch (e) { return false; }
+  }
+  function musicSections() {
+    var secs = [];
+    if (inApp())
+      secs.push({ src: "APP", label: "Do aparelho", tracks: appPlaylist });
+    secs.push({ src: "PLAYLIST",
+      label: "Playlist de graves · online", tracks: AUTO_PLAYLIST });
+    if (userPlaylist.length)
+      secs.push({ src: "USB", label: "Importadas", tracks: userPlaylist });
+    return secs;
+  }
+  function buildMusicTab() {
+    var q = normText(musicSearchEl.value.trim());
+    document.getElementById("musicSearchClear").style.display =
+      q ? "block" : "none";
+    var granted = appGrantedNow();
+    document.getElementById("musicPermBtn").hidden =
+      !(inApp() && !granted);
+    document.getElementById("musicNote").textContent = inApp()
+      ? (granted
+        ? "Todas as músicas do aparelho, sem procurar nos arquivos. Toque numa para tocar."
+        : "Permita o acesso para listar todas as músicas do aparelho aqui, sem procurar nos arquivos.")
+      : "Todas as músicas do aparelho só no APK, com permissão. Aqui vão a playlist de graves e as importadas.";
+    musicListEl.innerHTML = "";
+    var total = 0, shown = 0;
+    musicSections().forEach(function (sec) {
+      total += sec.tracks.length;
+      var items = [];
+      sec.tracks.forEach(function (tr, i) {
+        var meta = trackMeta(tr, sec.src);
+        if (q && normText(meta.title + " " + meta.artist + " " +
+            (tr.genre || "")).indexOf(q) < 0) return;
+        items.push({ tr: tr, i: i, meta: meta });
+      });
+      if (!items.length) return;
+      shown += items.length;
+      var h = document.createElement("div");
+      h.className = "mt-section";
+      h.textContent = sec.label + " · " + items.length;
+      musicListEl.appendChild(h);
+      items.forEach(function (it) {
+        var b = document.createElement("button");
+        b.className = "mt-item";
+        b.setAttribute("role", "listitem");
+        b.setAttribute("data-src", sec.src);
+        b.setAttribute("data-i", it.i);
+        var ico = document.createElement("span");
+        ico.className = "mt-ico";
+        ico.textContent = "♫";
+        var metaEl = document.createElement("span");
+        metaEl.className = "mt-meta";
+        var nameEl = document.createElement("span");
+        nameEl.className = "mt-name";
+        nameEl.textContent = it.meta.title;
+        nameEl.style.display = "block";
+        var artistEl = document.createElement("span");
+        artistEl.className = "mt-artist";
+        artistEl.textContent = it.meta.artist ||
+          (sec.src === "PLAYLIST" ? (it.tr.genre || "") : "");
+        artistEl.style.display = "block";
+        metaEl.appendChild(nameEl);
+        metaEl.appendChild(artistEl);
+        var dur = document.createElement("span");
+        dur.className = "mt-dur";
+        dur.textContent = fmtDur(it.tr.duration);
+        b.appendChild(ico);
+        b.appendChild(metaEl);
+        b.appendChild(dur);
+        b.addEventListener("click", function () {
+          if (performance.now() < musicSuppressClickUntil) return;
+          playFromMusicTab(sec.src, it.i);
+        });
+        musicListEl.appendChild(b);
+      });
+    });
+    document.getElementById("musicCount").textContent =
+      total + (total === 1 ? " música" : " músicas");
+    if (!shown) {
+      var empty = document.createElement("div");
+      empty.className = "mt-empty";
+      empty.textContent = q
+        ? "Nenhuma música encontrada para “" +
+          musicSearchEl.value.trim() + "”."
+        : "Nenhuma música por aqui ainda.";
+      musicListEl.appendChild(empty);
+    }
+    refreshMusicActive();
+  }
+  function refreshMusicActive() {
+    if (!musicListEl) return;
+    var items = musicListEl.querySelectorAll(".mt-item");
+    for (var k = 0; k < items.length; k++) {
+      var on = hasTrack &&
+        items[k].getAttribute("data-src") === source &&
+        parseInt(items[k].getAttribute("data-i"), 10) === trackIndex;
+      items[k].classList.toggle("active", !!on);
+      var ico = items[k].querySelector(".mt-ico");
+      if (ico) ico.textContent = on
+        ? (audioEl.paused ? "❚❚" : "▶") : "♫";
+    }
+  }
+  function refreshMusicDurations() {
+    if (musicTabOpen) buildMusicTab();
+  }
+  function playFromMusicTab(src, i) {
+    var list = src === "APP" ? appPlaylist
+      : src === "PLAYLIST" ? AUTO_PLAYLIST : userPlaylist;
+    if (!list.length || !list[i]) return;
+    if (!radioOn) powerOn();
+    ensureAudio();
+    if (source === "TUNER" && typeof unloadStream === "function")
+      unloadStream();
+    stationPaused = false;
+    source = src;
+    playlist = list;
+    autoStarted = true;
+    buildPlaylist();
+    closeMusicTab();
+    loadTrack(i, true);
+    applyAudio(false);
+    toast(src, list[i].name,
+      src === "APP" ? "MÚSICAS DO APARELHO"
+      : src === "PLAYLIST" ? "PLAYLIST DE GRAVES" : "IMPORTADA");
+  }
+  function openMusicTab() {
+    if (document.body.classList.contains("clean")) return;
+    /* no APK com permissão, relê a biblioteca em silêncio (sem
+       tocar) para a lista estar completa ao abrir */
+    if (inApp() && appGrantedNow() && source !== "APP") {
+      try {
+        var fresh = mapAppTracks(JSON.parse(
+          window.SubwooferApp.getLibraryJson() || "[]"));
+        if (fresh.length) appPlaylist = fresh;
+      } catch (e) {}
+    }
+    buildMusicTab();
+    musicTabOpen = true;
+    musicTabEl.style.transform = "";
+    musicTabEl.classList.add("open");
+    musicTabEl.setAttribute("aria-hidden", "false");
+    musicBackdropEl.classList.add("show");
+  }
+  function closeMusicTab() {
+    musicTabOpen = false;
+    musicTabEl.style.transform = "";
+    musicTabEl.classList.remove("open");
+    musicTabEl.classList.remove("dragging");
+    musicTabEl.setAttribute("aria-hidden", "true");
+    musicBackdropEl.classList.remove("show");
+    if (document.activeElement === musicSearchEl)
+      musicSearchEl.blur();
+  }
+  document.getElementById("musicBack")
+    .addEventListener("click", closeMusicTab);
+  musicBackdropEl.addEventListener("click", closeMusicTab);
+  document.getElementById("musicPermBtn")
+    .addEventListener("click", function () {
+      if (!inApp()) return;
+      ensureAudio();
+      try { window.SubwooferApp.requestPermission(); } catch (e) {}
+    });
+  musicSearchEl.addEventListener("input", buildMusicTab);
+  document.getElementById("musicSearchClear")
+    .addEventListener("click", function () {
+      musicSearchEl.value = "";
+      buildMusicTab();
+      musicSearchEl.focus();
+    });
+
+  /* gesto: arrastar p/ esquerda sobre o rádio (fora dos botões,
+     do botão giratório e da barra de progresso) desliza a aba;
+     arrastar p/ direita na aba fecha. Limiar e direção claros
+     para não brigar com volume, teclas nem orbitar o sub. */
+  (function () {
+    var start = null;
+    function begin(e, fromTab) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      start = { id: e.pointerId, x: e.clientX, y: e.clientY,
+        t: performance.now(), fromTab: fromTab, dragging: false };
+    }
+    radioEl.addEventListener("pointerdown", function (e) {
+      if (musicTabOpen || updateBlocked) return;
+      if (document.body.classList.contains("clean")) return;
+      if (e.target.closest &&
+          e.target.closest("button,input,#knob,#lcdProgress")) return;
+      begin(e, false);
+    });
+    musicTabEl.addEventListener("pointerdown", function (e) {
+      if (!musicTabOpen) return;
+      if (e.target.closest &&
+          e.target.closest("input,#musicBack,#musicSearchClear")) return;
+      begin(e, true);
+    });
+    window.addEventListener("pointermove", function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (!start.dragging) {
+        var want = start.fromTab ? dx > 14 : dx < -14;
+        if (!want || Math.abs(dx) < Math.abs(dy) * 1.3) {
+          if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx))
+            start = null;
+          return;
+        }
+        start.dragging = true;
+        if (!start.fromTab) {
+          buildMusicTab();
+          musicBackdropEl.classList.add("show");
+        }
+        musicTabEl.classList.add("dragging");
+      }
+      var w = musicTabEl.offsetWidth || window.innerWidth;
+      var x = start.fromTab
+        ? Math.max(0, Math.min(w, dx))
+        : Math.max(0, Math.min(w, w + dx));
+      musicTabEl.style.transform = "translateX(" + x + "px)";
+      e.preventDefault();
+    }, { passive: false });
+    function end(e) {
+      if (!start || e.pointerId !== start.id) return;
+      var dx = e.clientX - start.x;
+      var dt = Math.max(1, performance.now() - start.t);
+      var vel = dx / dt;
+      var wasDragging = start.dragging, fromTab = start.fromTab;
+      start = null;
+      if (!wasDragging) return;
+      musicSuppressClickUntil = performance.now() + 350;
+      musicTabEl.classList.remove("dragging");
+      musicTabEl.style.transform = "";
+      if (fromTab) {
+        if (dx > 70 || vel > 0.45) closeMusicTab();
+        else openMusicTab();
+      } else {
+        if (dx < -70 || vel < -0.45) openMusicTab();
+        else closeMusicTab();
+      }
+    }
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", function (e) {
+      if (!start || e.pointerId !== start.id) return;
+      var wasDragging = start.dragging, fromTab = start.fromTab;
+      start = null;
+      if (!wasDragging) return;
+      musicTabEl.classList.remove("dragging");
+      musicTabEl.style.transform = "";
+      if (fromTab) openMusicTab(); else closeMusicTab();
+    });
+    /* clique logo depois do arrasto não vira play/tecla */
+    radioEl.addEventListener("click", function (e) {
+      if (performance.now() < musicSuppressClickUntil) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+  })();
+
   refreshDisplay();
   setPlayingUI(false);
   Array.prototype.forEach.call(
@@ -7158,6 +7580,7 @@
     cleanSavedCam = { az: camAzT, pol: camPolT };
     cleanMode = true;
     document.body.classList.add("clean");
+    closeMusicTab();
     setPanel(false);
     setEditPanel(false);
     applyPhotoFraming();
@@ -7332,6 +7755,9 @@
     get updateBlocked() { return updateBlocked; },
     get toneFreq() { return toneFreq; },
     get appTracks() { return appPlaylist.length; },
+    get musicTabOpen() { return musicTabOpen; },
+    openMusicTab: openMusicTab,
+    closeMusicTab: closeMusicTab,
     setTone: setTone,
     checkForUpdate: checkForUpdate,
     get fullscreen() { return !!fsElement(); },
