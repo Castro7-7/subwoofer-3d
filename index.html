@@ -971,6 +971,10 @@
   .tone-btn{flex:1;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:#e8e9ed;border-radius:10px;padding:9px 0;font-weight:800;font-size:13px;cursor:pointer}
   .tone-btn.on{background:#7c3aed;border-color:#a78bfa;color:#fff}
   .tone-btn:active{transform:scale(.96)}
+
+  #appPermBtn{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24vh + 18px);z-index:60;border:0;border-radius:999px;padding:13px 20px;font-size:15px;font-weight:800;background:#7c3aed;color:#fff;box-shadow:0 8px 28px rgba(0,0,0,.55);cursor:pointer}
+  #appPermBtn[hidden]{display:none}
+  body.clean #appPermBtn{display:none}
 </style>
 <link rel="manifest" href="manifest.json"><meta name="theme-color" content="#000000"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"></head>
 <body>
@@ -999,6 +1003,7 @@
 <button id="fsBtn" aria-pressed="false" aria-label="Tela cheia: esconder as barras do navegador e do sistema, para gravar e postar sem cortar">Tela cheia</button>
 <button id="cleanExit" aria-label="Sair da tela limpa e pausar a música">✕</button>
 
+<button id="appPermBtn" hidden>Permitir músicas do aparelho</button>
 <div id="backdrop"></div>
 
 <section id="panel" class="sheet" aria-label="Ajustes do sub">
@@ -3127,20 +3132,25 @@
     if (!m) {
       /* material básico sem luz: o fantasma é massa borrada, não
          precisa de env/bump/rugosidade por fragmento — era o custo
-         escondido das 16 amostras com material padrão completo */
+         escondido das 16 amostras com material padrão completo.
+         Blending NORMAL e cor grafite escura (nunca aditivo):
+         aditivo somava cone+calota+nome no centro e surgia um
+         brilho prata/azulado a cada pancada. Com normal e cor
+         abaixo do tom da peça real, o fantasma só mistura em
+         direção ao grafite — nem clareia, nem escurece p/ preto. */
       var isName = src === nameMaterial;
       m = new THREE.MeshBasicMaterial({
-        color: isName ? 0xffffff
-          : (src.color ? src.color.clone().multiplyScalar(0.92) : 0x40434a),
+        color: isName ? 0x9aa0aa
+          : (src.color ? src.color.clone().multiplyScalar(0.52) : 0x23252a),
         map: isName ? nameBlurTexture : (src.map || null),
         transparent: true,
         opacity: 0,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         depthWrite: false,
         depthTest: true,
         side: src.side
       });
-      if (isName) m.userData.ghostOpacityFactor = 0.65;
+      if (isName) m.userData.ghostOpacityFactor = 0.38;
       ghostMatCache[key] = m;
       ghostMaterials[level].push(m);
     }
@@ -3263,17 +3273,19 @@
     /* janela do obturador: grave fraco = exposição curta e nítida,
        grave forte = exposição longa e massa borrada */
     var shutter = 0.045 + 0.130 * strength;
-    var amp = 0.21 * Math.pow(strength, 0.75);
+    /* amp contida: a soma das 7 amostras no centro fica abaixo
+       de ~0,45 de opacidade total — massa borrada sem flash */
+    var amp = 0.09 * Math.pow(strength, 0.75);
     for (var level = 0; level < GHOST_LEVELS; level++) {
       var age = (level + 0.5) / GHOST_LEVELS;   // 0 novo, 1 cauda
       var past = ghostSample(ghostClock - shutter * age);
       ghostPastX[level] = past;
       /* amostra colada na posição atual contribui pouco (a cópia
          opaca já está lá); o borrão mora no deslocamento */
-      var disp = 0.35 + 0.65 *
+      var disp = 0.15 + 0.85 *
         clamp01((Math.abs(past - renderX) - 0.004) / 0.030);
-      var target = amp * ghostWeight[level] * disp *
-        ghostPerfWeight[level];
+      var target = Math.min(0.09, amp * ghostWeight[level] * disp *
+        ghostPerfWeight[level]);
       var tau = target > ghostOpacity[level] ? 0.07 : 0.16;
       ghostOpacity[level] += (target - ghostOpacity[level]) *
         (1 - Math.exp(-dt / tau));
@@ -3886,6 +3898,7 @@
   ];
   var playlist = AUTO_PLAYLIST, trackIndex = 0;
   var userPlaylist = [], userIndex = -1, autoIndex = 0;
+  var appPlaylist = [], appIndex = 0;   // biblioteca do aparelho (APK)
   var autoStarted = false, autoFailCount = 0, autoLoadTimer = 0;
   var hasTrack = true;
   var seeking = false;
@@ -3915,7 +3928,7 @@
   var subLevel = 0;                   // -24 a +6 dB
   var hpfCutoff = 80;                 // 0 = OFF, senão idem sub
   var balance = 0, fader = 0;         // -15 a +15
-  var sla = { PLAYLIST: 0, USB: 0, BT: 0, AUX: 0, TUNER: 0 };
+  var sla = { APP: 0, PLAYLIST: 0, USB: 0, BT: 0, AUX: 0, TUNER: 0 };
   var srtrv = 0;                      // Sound Retriever: OFF / 1 / 2
   var mixtrax = false;
   var repeatMode = "ALL", randomMode = false;
@@ -4560,7 +4573,8 @@
       el.lcdTotal.textContent = fmtPioneer(audioEl.duration);
     } else {
       el.lcdTrk.textContent = "";
-      setTitle(source === "PLAYLIST" ? "PLAYLIST · TOQUE PLAY"
+      setTitle(source === "APP" ? "APP · PERMITIR MÚSICAS DO APARELHO"
+        : source === "PLAYLIST" ? "PLAYLIST · TOQUE PLAY"
         : source === "USB" ? "NO DEVICE · TOQUE USB P/ ESCOLHER A MÚSICA"
         : source === "BT" ? "BLUETOOTH · ESCOLHA A MÚSICA NO USB"
         : "AUX · TOQUE AUX P/ ESCOLHER A MÚSICA");
@@ -4599,7 +4613,7 @@
     el.lcdPlayIco.textContent = playing ? "▶" : hasTrack ? "❚❚" : "■";
     hintEl.textContent = playing
       ? "Sub pulsando nos graves fortes"
-      : source === "PLAYLIST" && !autoStarted
+      : (source === "PLAYLIST" || source === "APP") && !autoStarted
         ? "Toque na tela ou no PLAY · playlist de graves automática"
         : "Arraste para girar um pouco";
   }
@@ -4609,18 +4623,21 @@
     if (!playlist.length) return;
     trackIndex = ((i % playlist.length) + playlist.length) % playlist.length;
     if (source === "PLAYLIST") autoIndex = trackIndex;
+    else if (source === "APP") appIndex = trackIndex;
     else userIndex = trackIndex;
     if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
     audioEl.crossOrigin = "anonymous";
     audioEl.src = playlist[trackIndex].url;
-    if (source === "PLAYLIST" && autoplay) {
+    if ((source === "PLAYLIST" || source === "APP") && autoplay) {
       /* faixa online que não entra em 15 s conta como caída e
          pula pra próxima, sem travar nem loop infinito */
       var gen = trackIndex;
       autoLoadTimer = setTimeout(function () {
         autoLoadTimer = 0;
-        if (source === "PLAYLIST" && trackIndex === gen &&
-            audioEl.paused && radioOn) failAutoTrack();
+        if ((source === "PLAYLIST" || source === "APP") &&
+            trackIndex === gen && audioEl.paused && radioOn) {
+          failAutoTrack();
+        }
       }, 15000);
     }
     hasTrack = true;
@@ -4635,7 +4652,7 @@
       var p = audioEl.play();
       if (p && p.catch) p.catch(function (err) {
         setPlayingUI(false);
-        if (source === "PLAYLIST" && err &&
+        if ((source === "PLAYLIST" || source === "APP") && err &&
             err.name !== "NotAllowedError") failAutoTrack();
       });
     }
@@ -4643,7 +4660,8 @@
   /* faixa da playlist automática caiu: avisa no LCD e pula pra
      próxima; se todas caírem, para sem ficar em loop */
   function failAutoTrack() {
-    if (source !== "PLAYLIST" || !playlist.length) return;
+    if ((source !== "PLAYLIST" && source !== "APP") ||
+        !playlist.length) return;
     var dead = playlist[trackIndex];
     autoFailCount++;
     if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
@@ -4651,11 +4669,11 @@
       autoFailCount = 0;
       audioEl.pause();
       setPlayingUI(false);
-      toast("PLAYLIST", "SEM SINAL", "NENHUMA FAIXA TOCOU");
+      toast(source, "SEM SINAL", "NENHUMA FAIXA TOCOU");
       refreshDisplay();
       return;
     }
-    toast("PLAYLIST", "SEM SINAL · " + dead.name, "PULANDO P/ PRÓXIMA");
+    toast(source, "SEM SINAL · " + dead.name, "PULANDO P/ PRÓXIMA");
     loadTrack(nextIndex(), true);
   }
   function nextIndex() {
@@ -4681,6 +4699,7 @@
     }
     if (!hasTrack) {
       if (source === "PLAYLIST") { loadTrack(autoIndex, true); return; }
+      if (source === "APP") { requestAppLibrary(true); return; }
       fileInput.click(); return;
     }
     if (audioEl.paused) {
@@ -4712,6 +4731,7 @@
     }
     if (!hasTrack) {
       if (source === "PLAYLIST") { loadTrack(autoIndex, true); return; }
+      if (source === "APP") { requestAppLibrary(true); return; }
       fileInput.click(); return;
     }
     if (dir < 0 && audioEl.currentTime > 3) { audioEl.currentTime = 0; return; }
@@ -4763,7 +4783,7 @@
     loadTrack(0, true);
   });
   audioEl.addEventListener("playing", function () {
-    if (source === "PLAYLIST") {
+    if (source === "PLAYLIST" || source === "APP") {
       autoStarted = true;
       autoFailCount = 0;
       if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
@@ -4792,7 +4812,7 @@
         audioEl.currentSrc &&
         audioEl.currentSrc.indexOf(playlist[trackIndex].url) !== 0 &&
         playlist[trackIndex].url.indexOf(audioEl.currentSrc) !== 0) return;
-    if (source === "PLAYLIST") failAutoTrack();
+    if (source === "PLAYLIST" || source === "APP") failAutoTrack();
     else showErr("não consegui tocar esse arquivo de música");
   });
 
@@ -4811,7 +4831,21 @@
       autoStarted = true;
       buildPlaylist();
       loadTrack(autoIndex, radioOn);
-    } else if (next !== "TUNER" && playlist === AUTO_PLAYLIST) {
+    } else if (next === "APP") {
+      if (appPlaylist.length) {
+        playlist = appPlaylist;
+        autoStarted = true;
+        buildPlaylist();
+        loadTrack(appIndex, radioOn);
+      } else {
+        playlist = appPlaylist;
+        hasTrack = false;
+        trackIndex = -1;
+        buildPlaylist();
+        requestAppLibrary(false);
+      }
+    } else if (next !== "TUNER" &&
+        (playlist === AUTO_PLAYLIST || playlist === appPlaylist)) {
       /* saindo da playlist automática p/ USB/BT/AUX: volta pra
          lista do aparelho (vazia = NO DEVICE, PLAY abre o seletor) */
       playlist = userPlaylist;
@@ -5105,7 +5139,9 @@
       if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
       if (held) return;
       if (!radioOn) { powerOn(); return; }
-      var order = ["PLAYLIST", "USB", "BT", "AUX"];
+      var order = window.SubwooferApp
+        ? ["APP", "PLAYLIST", "USB", "BT", "AUX"]
+        : ["PLAYLIST", "USB", "BT", "AUX"];
       var i = order.indexOf(source);
       setSource(order[(i + 1) % order.length]);
     }
@@ -5342,7 +5378,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.1";
+  var APP_VERSION = "2026.12.19.2";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -5411,11 +5447,94 @@
 
   setIllum(0);
   setVolume(volume, false);
+  /* ===== ponte do APK (window.SubwooferApp) =====
+     Dentro do APK, a biblioteca de músicas do aparelho vira a
+     fonte APP do Pioneer: URLs da mesma origem interceptadas no
+     WebView com Range e CORS *, direto no audioEl existente —
+     o analisador enxerga o grave igual às outras fontes. Fora
+     do APK nada muda. */
+  function inApp() {
+    try {
+      return !!(window.SubwooferApp && window.SubwooferApp.isApp());
+    } catch (e) { return false; }
+  }
+  function loadAppLibrary(autoplay) {
+    var list = [];
+    try {
+      list = JSON.parse(window.SubwooferApp.getLibraryJson() || "[]");
+    } catch (e) { list = []; }
+    appPlaylist = list.filter(function (t) { return t && t.url; })
+      .map(function (t) {
+        var title = (t.title || t.name || "FAIXA").toString();
+        var artist = (t.artist || "").toString();
+        return {
+          url: t.url,
+          name: (artist && artist !== "<unknown>"
+            ? artist + " · " + title : title).toUpperCase()
+        };
+      });
+    document.getElementById("appPermBtn").hidden = true;
+    if (!appPlaylist.length) {
+      toast("APP", "BIBLIOTECA VAZIA", "NENHUMA MÚSICA NO APARELHO");
+      return false;
+    }
+    source = "APP";
+    playlist = appPlaylist;
+    buildPlaylist();
+    loadTrack(Math.min(appIndex, appPlaylist.length - 1), !!autoplay);
+    refreshDisplay();
+    toast("APP", appPlaylist.length + " MÚSICAS DO APARELHO",
+      playlist[trackIndex].name);
+    return true;
+  }
+  function requestAppLibrary(autoplayAfter) {
+    if (!inApp()) return;
+    var granted = false;
+    try { granted = !!window.SubwooferApp.hasPermission(); } catch (e) {}
+    if (granted) { loadAppLibrary(autoplayAfter); return; }
+    document.getElementById("appPermBtn").hidden = false;
+    hintEl.textContent = "Permita as músicas do aparelho p/ tocar no sub";
+    if (autoplayAfter) {
+      try { window.SubwooferApp.requestPermission(); } catch (e) {}
+    }
+  }
+  document.getElementById("appPermBtn").addEventListener("click", function () {
+    if (!inApp()) return;
+    ensureAudio();
+    try { window.SubwooferApp.requestPermission(); } catch (e) {}
+  });
+  function onAppPermission(granted) {
+    if (granted) {
+      autoStarted = true;
+      loadAppLibrary(true);
+    } else {
+      document.getElementById("appPermBtn").hidden = false;
+      toast("APP", "SEM PERMISSÃO", "TOQUE EM PERMITIR MÚSICAS");
+    }
+  }
+  window.onSubwooferAppPermission = onAppPermission;
+  document.addEventListener("subwooferapp-permission", function (e) {
+    onAppPermission(!!(e && e.detail && e.detail.granted));
+  });
+
   /* abre na playlist automática: faixa carregada (só metadados),
      nome no LCD e o primeiro toque na tela ou no PLAY inicia —
      autoplay com som é bloqueado pelo navegador */
   buildPlaylist();
   loadTrack(0, false);
+  if (inApp()) {
+    var appGranted = false;
+    try { appGranted = !!window.SubwooferApp.hasPermission(); } catch (e) {}
+    if (appGranted) loadAppLibrary(false);
+    else {
+      source = "APP";
+      playlist = appPlaylist;
+      hasTrack = false;
+      trackIndex = -1;
+      buildPlaylist();
+      document.getElementById("appPermBtn").hidden = false;
+    }
+  }
   refreshDisplay();
   setPlayingUI(false);
   Array.prototype.forEach.call(
@@ -5425,7 +5544,8 @@
       });
     });
   document.addEventListener("pointerdown", function (e) {
-    if (updateBlocked || autoStarted || source !== "PLAYLIST" || !radioOn) return;
+    if (updateBlocked || autoStarted ||
+        (source !== "PLAYLIST" && source !== "APP") || !radioOn) return;
     if (!audioEl.paused) return;
     var t = e.target;
     if (t && t.closest && t.closest(
@@ -7130,6 +7250,7 @@
     get appVersion() { return APP_VERSION; },
     get updateBlocked() { return updateBlocked; },
     get toneFreq() { return toneFreq; },
+    get appTracks() { return appPlaylist.length; },
     setTone: setTone,
     checkForUpdate: checkForUpdate,
     get fullscreen() { return !!fsElement(); },
