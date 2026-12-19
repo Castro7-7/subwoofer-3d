@@ -3692,8 +3692,8 @@
     var g = c.getContext("2d");
     /* baforada irregular: vários lóbulos radiais deslocados, alfa
        caindo até zero na borda — sem contorno de círculo */
-    var blobs = [[64, 64, 58, 0.55], [44, 52, 34, 0.4], [84, 50, 30, 0.38],
-                 [52, 84, 32, 0.36], [82, 82, 28, 0.34], [64, 40, 26, 0.3]];
+    var blobs = [[64, 64, 58, 0.85], [44, 52, 34, 0.62], [84, 50, 30, 0.58],
+                 [52, 84, 32, 0.55], [82, 82, 28, 0.52], [64, 40, 26, 0.46]];
     for (var i = 0; i < blobs.length; i++) {
       var b = blobs[i];
       var grad = g.createRadialGradient(b[0], b[1], 0, b[0], b[1], b[2]);
@@ -3721,7 +3721,7 @@
       uTex: { value: smokeTexture() },
       uScale: { value: 1000 },
       uTime: { value: 0 },
-      uColor: { value: new THREE.Color(0x8a8f99) }
+      uColor: { value: new THREE.Color(0xa6aeb9) }
     },
     vertexShader:
       "attribute float aSize;\nattribute float aAlpha;\nattribute float aSeed;\n" +
@@ -3777,7 +3777,7 @@
     var rad = side ? 1.75 + smokeRand() * 1.05
                    : Math.sqrt(smokeRand()) * 1.85;
     var h = side ? -0.55 + smokeRand() * 1.35
-                 : 0.25 + smokeRand() * 1.55;
+                 : 0.35 + smokeRand() * 2.1;
     var ca = Math.cos(ang) * rad, sa = Math.sin(ang) * rad;
     /* base ortonormal: U=(1,0,0), V=(0,sin,-cos) p/ eixo (0,cos,sin) */
     var px = e.wrap.position.x + ca;
@@ -3790,7 +3790,7 @@
     smokeVel[j + 2] = (smokeRand() - 0.5) * 0.05;
     smokeLife[i] = 3.2 + smokeRand() * 3.4;
     smokeAge[i] = stagger ? smokeRand() * smokeLife[i] : 0;
-    smokeBaseSize[i] = 0.34 + smokeRand() * 0.42;
+    smokeBaseSize[i] = 0.44 + smokeRand() * 0.46;
     smokeSeedAttr[i] = smokeRand();
   }
   for (var smInit = 0; smInit < SMOKE_MAX; smInit++) {
@@ -3864,7 +3864,11 @@
       var lifeT = smokeAge[i] / smokeLife[i];
       var env = Math.pow(Math.sin(Math.PI * Math.min(1, lifeT)), 0.75);
       /* fina: alfa baixo sempre; intensidade escala sem virar nuvem */
-      smokeAlphaAttr[i] = env * 0.17 * Math.min(1.5, smokeAmount);
+      /* alfa medido em pixels: 0.17 mudava só ~1,5 de brilho
+         médio sobre o fundo preto (invisível no aparelho);
+         0.40 com textura/cor mais claras lê como fumaça fina
+         sem virar nuvem nem esconder o nome */
+      smokeAlphaAttr[i] = env * 0.24 * Math.min(1.5, smokeAmount);
       smokeSizeAttr[i] = smokeBaseSize[i] * (0.72 + lifeT * 0.95);
       sumUp += vy * ay + vz * az;
       sumOut += (vx * qx + vy * qy + vz * qz) / d;
@@ -5881,7 +5885,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.7";
+  var APP_VERSION = "2026.12.19.8";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
