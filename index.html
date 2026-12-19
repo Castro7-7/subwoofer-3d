@@ -619,7 +619,10 @@
       inset -1px 0 0 rgba(255,255,255,.1);
     font-family: "Helvetica Neue", Arial, system-ui, sans-serif;
     overflow: hidden;
+    touch-action: pan-y; /* arrasto horizontal chega no gesto da aba */
   }
+  #radio button { touch-action: pan-y; }
+  #radio #knob, #radio .lcd-progress { touch-action: none; }
   #radio::after { /* reflexo diagonal do acrílico */
     content: ""; position: absolute; inset: 0; pointer-events: none;
     background: linear-gradient(112deg, transparent 30%, rgba(255,255,255,.055) 42%, transparent 55%);
@@ -4017,6 +4020,8 @@
   var userPlaylist = [], userIndex = -1, autoIndex = 0;
   var appPlaylist = [], appIndex = 0;   // biblioteca do aparelho (APK)
   var autoStarted = false, autoFailCount = 0, autoLoadTimer = 0;
+  var trackLoadGen = 0, failedLoadGen = -1, autoSkipUsed = false;
+  var musicGestureDragging = false;
   var hasTrack = false;
   var seeking = false;
 
@@ -4771,8 +4776,9 @@
   }
 
   /* ---------- playlist / transporte ---------- */
-  function loadTrack(i, autoplay) {
+  function loadTrack(i, autoplay, manual) {
     if (!playlist.length) return;
+    if (manual) { autoSkipUsed = false; autoFailCount = 0; }
     if (source === "PLAYLIST" && isOffline()) {
       hasTrack = false;
       setPlayingUI(false);
@@ -4785,17 +4791,18 @@
     else if (source === "APP") appIndex = trackIndex;
     else userIndex = trackIndex;
     if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
+    var gen = ++trackLoadGen;
     audioEl.crossOrigin = "anonymous";
     audioEl.src = playlist[trackIndex].url;
     if ((source === "PLAYLIST" || source === "APP") && autoplay) {
-      /* faixa online que não entra em 15 s conta como caída e
-         pula pra próxima, sem travar nem loop infinito */
-      var gen = trackIndex;
+      /* faixa que não entra em 15 s conta como caída; a blindagem
+         em failAutoTrack tenta no máximo UMA próxima e para */
       autoLoadTimer = setTimeout(function () {
         autoLoadTimer = 0;
-        if ((source === "PLAYLIST" || source === "APP") &&
-            trackIndex === gen && audioEl.paused && radioOn) {
-          failAutoTrack();
+        if (gen === trackLoadGen &&
+            (source === "PLAYLIST" || source === "APP") &&
+            audioEl.paused && radioOn) {
+          failAutoTrack(gen);
         }
       }, 15000);
     }
@@ -4810,39 +4817,52 @@
       ensureAudio();
       var p = audioEl.play();
       if (p && p.catch) p.catch(function (err) {
+        if (gen !== trackLoadGen) return;
+        /* AbortError = troca de src/pausa no meio: não é faixa caída
+           e nunca pode disparar pulo (era metade da cascata) */
+        if (err && err.name === "AbortError") return;
         setPlayingUI(false);
         if ((source === "PLAYLIST" || source === "APP") && err &&
-            err.name !== "NotAllowedError") failAutoTrack();
+            err.name !== "NotAllowedError") failAutoTrack(gen);
       });
     }
   }
-  /* faixa da playlist automática caiu: avisa no LCD e pula pra
-     próxima; se todas caírem, para sem ficar em loop */
-  function failAutoTrack() {
+  /* Faixa automática caiu. Blindagem anti-cascata: erro, rejeição
+     do play() e timeout da MESMA faixa contam uma vez só (geração),
+     e por escolha do usuário tenta no máximo UMA próxima; se ela
+     também cair, para com aviso claro e pausa estável — nunca
+     varre a lista inteira nem pisca play/pause. */
+  function failAutoTrack(gen) {
     if ((source !== "PLAYLIST" && source !== "APP") ||
         !playlist.length) return;
+    if (gen != null && gen !== trackLoadGen) return;
+    if (failedLoadGen === trackLoadGen) return;
+    failedLoadGen = trackLoadGen;
     var dead = playlist[trackIndex];
+    if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
     if (source === "PLAYLIST" && isOffline()) {
-      autoFailCount = 0;
-      if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
+      autoFailCount = 0; autoSkipUsed = false;
       audioEl.pause();
       setPlayingUI(false);
       toast("PLAYLIST", "SEM INTERNET", "USE A FONTE APP OU USB");
       refreshDisplay();
       return;
     }
-    autoFailCount++;
-    if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
-    if (autoFailCount >= playlist.length) {
-      autoFailCount = 0;
-      audioEl.pause();
-      setPlayingUI(false);
-      toast(source, "SEM SINAL", "NENHUMA FAIXA TOCOU");
-      refreshDisplay();
+    if (!autoSkipUsed && playlist.length > 1) {
+      autoSkipUsed = true;
+      autoFailCount = 1;
+      toast(source, "NÃO TOCOU · " + dead.name, "TENTANDO A PRÓXIMA");
+      loadTrack(nextIndex(), true);
       return;
     }
-    toast(source, "SEM SINAL · " + dead.name, "PULANDO P/ PRÓXIMA");
-    loadTrack(nextIndex(), true);
+    autoFailCount = 0; autoSkipUsed = false;
+    audioEl.pause();
+    setPlayingUI(false);
+    toast(source, "NÃO TOCOU · " + dead.name,
+      source === "APP" ? "VERIFIQUE PERMISSÃO/FORMATO"
+                       : "FAIXA INDISPONÍVEL · ESCOLHA OUTRA");
+    refreshDisplay();
+    refreshMusicActive();
   }
   function nextIndex() {
     if (randomMode && playlist.length > 1) {
@@ -4907,7 +4927,7 @@
       fileInput.click(); return;
     }
     if (dir < 0 && audioEl.currentTime > 3) { audioEl.currentTime = 0; return; }
-    loadTrack(dir > 0 ? nextIndex() : trackIndex - 1, !audioEl.paused || true);
+    loadTrack(dir > 0 ? nextIndex() : trackIndex - 1, true, true);
   }
   function markPlaylist() {
     var items = el.playlistItems.children;
@@ -4934,7 +4954,7 @@
             ? "PLAYLIST" : "USB", true);
         }
         autoStarted = true;
-        loadTrack(i, true);
+        loadTrack(i, true, true);
         el.playlist.classList.remove("show");
       });
       el.playlistItems.appendChild(b);
@@ -4976,6 +4996,7 @@
     if (source === "PLAYLIST" || source === "APP") {
       autoStarted = true;
       autoFailCount = 0;
+      autoSkipUsed = false;
       if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
     }
   });
@@ -5002,7 +5023,7 @@
         audioEl.currentSrc &&
         audioEl.currentSrc.indexOf(playlist[trackIndex].url) !== 0 &&
         playlist[trackIndex].url.indexOf(audioEl.currentSrc) !== 0) return;
-    if (source === "PLAYLIST" || source === "APP") failAutoTrack();
+    if (source === "PLAYLIST" || source === "APP") failAutoTrack(trackLoadGen);
     else showErr("não consegui tocar esse arquivo de música");
   });
 
@@ -5028,13 +5049,13 @@
       playlist = AUTO_PLAYLIST;
       autoStarted = true;
       buildPlaylist();
-      loadTrack(autoIndex, radioOn);
+      loadTrack(autoIndex, radioOn, true);
     } else if (next === "APP") {
       if (appPlaylist.length) {
         playlist = appPlaylist;
         autoStarted = true;
         buildPlaylist();
-        loadTrack(appIndex, radioOn);
+        loadTrack(appIndex, radioOn, true);
       } else {
         playlist = appPlaylist;
         hasTrack = false;
@@ -5332,13 +5353,14 @@
       ensureAudio();
       held = false;
       holdTimer = setTimeout(function () {
+        if (musicGestureDragging) return;
         held = true;
         if (radioOn) powerOff(); else powerOn();
       }, 550);
     });
     function srcUp() {
       if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
-      if (held) return;
+      if (held || musicGestureDragging) return;
       if (!radioOn) { powerOn(); return; }
       var order = window.SubwooferApp
         ? ["APP", "PLAYLIST", "USB", "BT", "AUX"]
@@ -5583,7 +5605,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.5";
+  var APP_VERSION = "2026.12.19.6";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -5692,7 +5714,7 @@
     source = "APP";
     playlist = appPlaylist;
     buildPlaylist();
-    loadTrack(Math.min(appIndex, appPlaylist.length - 1), !!autoplay);
+    loadTrack(Math.min(appIndex, appPlaylist.length - 1), !!autoplay, true);
     refreshDisplay();
     toast("APP", appPlaylist.length + " MÚSICAS DO APARELHO",
       playlist[trackIndex].name);
@@ -5913,7 +5935,7 @@
     autoStarted = true;
     buildPlaylist();
     closeMusicTab();
-    loadTrack(i, true);
+    loadTrack(i, true, true);
     applyAudio(false);
     toast(src, list[i].name,
       src === "APP" ? "MÚSICAS DO APARELHO"
@@ -5964,22 +5986,25 @@
       musicSearchEl.focus();
     });
 
-  /* gesto: arrastar p/ esquerda sobre o rádio (fora dos botões,
-     do botão giratório e da barra de progresso) desliza a aba;
-     arrastar p/ direita na aba fecha. Limiar e direção claros
-     para não brigar com volume, teclas nem orbitar o sub. */
+  /* gesto: arrastar p/ esquerda em QUALQUER parte do rádio
+     (inclusive sobre as teclas e o LCD — só o botão giratório de
+     volume e a barra de progresso ficam de fora) desliza a aba;
+     arrastar p/ direita na aba fecha. Limiar baixo e direção
+     tolerante: dedo real não anda em linha reta. Se o arrasto
+     vira gesto, o clique/tecla do ponto de partida é suprimido. */
   (function () {
     var start = null;
     function begin(e, fromTab) {
       if (e.pointerType === "mouse" && e.button !== 0) return;
       start = { id: e.pointerId, x: e.clientX, y: e.clientY,
-        t: performance.now(), fromTab: fromTab, dragging: false };
+        t: performance.now(), fromTab: fromTab, dragging: false,
+        target: e.target };
     }
     radioEl.addEventListener("pointerdown", function (e) {
       if (musicTabOpen || updateBlocked) return;
       if (document.body.classList.contains("clean")) return;
       if (e.target.closest &&
-          e.target.closest("button,input,#knob,#lcdProgress")) return;
+          e.target.closest("input,#knob,#lcdProgress")) return;
       begin(e, false);
     });
     musicTabEl.addEventListener("pointerdown", function (e) {
@@ -5992,18 +6017,21 @@
       if (!start || e.pointerId !== start.id) return;
       var dx = e.clientX - start.x, dy = e.clientY - start.y;
       if (!start.dragging) {
-        var want = start.fromTab ? dx > 14 : dx < -14;
-        if (!want || Math.abs(dx) < Math.abs(dy) * 1.3) {
-          if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx))
+        var want = start.fromTab ? dx > 8 : dx < -8;
+        if (!want || Math.abs(dx) < Math.abs(dy) * 0.7) {
+          if (Math.abs(dy) > 32 && Math.abs(dy) > Math.abs(dx) * 1.6)
             start = null;
           return;
         }
         start.dragging = true;
+        musicGestureDragging = true;
         if (!start.fromTab) {
           buildMusicTab();
           musicBackdropEl.classList.add("show");
+          musicTabEl.style.visibility = "visible";
         }
         musicTabEl.classList.add("dragging");
+        try { radioEl.setPointerCapture(e.pointerId); } catch (err) {}
       }
       var w = musicTabEl.offsetWidth || window.innerWidth;
       var x = start.fromTab
@@ -6012,7 +6040,7 @@
       musicTabEl.style.transform = "translateX(" + x + "px)";
       e.preventDefault();
     }, { passive: false });
-    function end(e) {
+    function finish(e, cancelled) {
       if (!start || e.pointerId !== start.id) return;
       var dx = e.clientX - start.x;
       var dt = Math.max(1, performance.now() - start.t);
@@ -6020,27 +6048,22 @@
       var wasDragging = start.dragging, fromTab = start.fromTab;
       start = null;
       if (!wasDragging) return;
-      musicSuppressClickUntil = performance.now() + 350;
+      musicSuppressClickUntil = performance.now() + 400;
       musicTabEl.classList.remove("dragging");
       musicTabEl.style.transform = "";
-      if (fromTab) {
-        if (dx > 70 || vel > 0.45) closeMusicTab();
+      musicTabEl.style.visibility = "";
+      if (!cancelled && fromTab) {
+        if (dx > 42 || vel > 0.28) closeMusicTab();
         else openMusicTab();
-      } else {
-        if (dx < -70 || vel < -0.45) openMusicTab();
+      } else if (!cancelled) {
+        if (dx < -42 || vel < -0.28) openMusicTab();
         else closeMusicTab();
-      }
+      } else if (fromTab) openMusicTab();
+      else closeMusicTab();
+      setTimeout(function () { musicGestureDragging = false; }, 450);
     }
-    window.addEventListener("pointerup", end);
-    window.addEventListener("pointercancel", function (e) {
-      if (!start || e.pointerId !== start.id) return;
-      var wasDragging = start.dragging, fromTab = start.fromTab;
-      start = null;
-      if (!wasDragging) return;
-      musicTabEl.classList.remove("dragging");
-      musicTabEl.style.transform = "";
-      if (fromTab) openMusicTab(); else closeMusicTab();
-    });
+    window.addEventListener("pointerup", function (e) { finish(e, false); });
+    window.addEventListener("pointercancel", function (e) { finish(e, true); });
     /* clique logo depois do arrasto não vira play/tecla */
     radioEl.addEventListener("click", function (e) {
       if (performance.now() < musicSuppressClickUntil) {
