@@ -22,6 +22,10 @@ Suas músicas do aparelho continuam no USB/AUX, e as rádios reais no BAND/FM.
 
 Arraste o dedo para a **esquerda sobre o rádio** (na faixa preta, fora dos botões e do botão giratório): a tela desliza para a aba de músicas, com **lupa de pesquisa** no topo filtrando por título/artista. No APK, a lista traz **todas as músicas do aparelho** pela permissão de mídia, sem procurar nos arquivos; a playlist de graves online e as importadas também aparecem. Toque numa música para tocar na hora (PREV/NEXT e fim de faixa seguem a lista, faixa atual destacada). Arrastar de volta, botão voltar e toque fora fecham. Abrir a aba não toca nada sozinho. No navegador, todas as músicas do aparelho não são acessíveis — só no APK com permissão.
 
+## Fumaça pressionada pelo grave
+
+Na engrenagem, **Fumaça** liga/desliga (com slider de intensidade) uma fumaça fina em volta do sub, pressionada pelo grave de verdade: a que está em cima sobe com a pancada, a do lado se afasta, grave contínuo mantém o fluxo e a turbulência, e sem música ela só deriva e dissipa. É um único sistema de partículas adaptativo (cai a contagem se o fps cair), salvo no aparelho junto das outras predefinições.
+
 ## Atualização forçada
 
 O app confere `version.json` ao abrir, a cada 5 minutos e ao voltar pra tela. Se a versão rodando estiver atrás do `required`, aparece a tela **Atualização necessária** bloqueando o uso; o botão limpa cache/service worker e recarrega na versão nova. Sem rede, não bloqueia — usa a versão atual. Vale igual no PWA instalado e num futuro APK/TWA, porque os dois carregam este site.

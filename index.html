@@ -1138,6 +1138,20 @@
          aria-label="Tremida do movimento do cone e do nome">
   <div class="ends"><span>Nítido</span><span>Desfoque</span></div>
   <div class="value-row">
+    <span class="ctl-label">Fumaça <span class="word" id="smokeWord">Ligada</span></span>
+    <button id="smokeToggle" class="toggle-btn" aria-pressed="true"
+            aria-label="Ligar ou desligar a fumaça fina em volta do sub">
+      <span class="knob" aria-hidden="true"></span>
+    </button>
+  </div>
+  <div class="value-row">
+    <span class="ctl-label">Intensidade da fumaça</span>
+    <span class="ctl-val" id="smokeVal">100%</span>
+  </div>
+  <input id="smokeAmount" class="ctl-slider" type="range" min="0" max="150" step="5" value="100"
+         aria-label="Intensidade da fumaça em volta do sub">
+  <div class="ends"><span>Fina</span><span>Densa</span></div>
+  <div class="value-row">
     <span class="ctl-label">Teste de frequência</span>
     <span class="ctl-val" id="toneVal">OFF</span>
   </div>
@@ -1155,7 +1169,9 @@
   <p>Mole excursiona mais; pancada seca sobe e volta rápido, sem balanço.
      A tremida segue a velocidade do cone: grave forte vibra a parte de
      cima e o nome com desfoque de movimento (o contorno duplica, como
-     foto de quem passa correndo), fraco volta nítido. Tudo vale na hora.</p>
+     foto de quem passa correndo), fraco volta nítido. A fumaça fina
+     em volta do sub é pressionada pelo grave: a de cima sobe, a do
+     lado se afasta. Tudo vale na hora.</p>
 </section>
 
 <section id="editPanel" class="sheet" aria-label="Modo edição: variação, nome e grade de subs">
@@ -1488,6 +1504,8 @@
         secura: Math.round(secura * 100),
         bassAmp: Math.round(bassAmp * 100),
         motionBlur: Math.round(blurSetting * 100),
+        smoke: smokeOn,
+        smokeAmount: Math.round(smokeAmount * 100),
         zoomFixed: zoomFixed
       }));
     } catch (e) { /* sem armazenamento: segue no padrão */ }
@@ -1515,6 +1533,8 @@
   var shakePhase = 0;
   var blurSetting = prefNum(savedPrefs.motionBlur, 125, 0, 150) / 100;      // slider de tremida: 0 a 1.5
   var blurAmount = 0;         // intensidade da tremida agora (segue a velocidade)
+  var smokeOn = savedPrefs.smoke !== false;   // fumaça fina (engrenagem)
+  var smokeAmount = prefNum(savedPrefs.smokeAmount, 100, 0, 150) / 100;
   var auto = false;           // sem botão: o sub responde só à música
 
   /* estado do detector de graves (preenchido pela análise da música) */
@@ -3634,6 +3654,238 @@
     layoutGrid(true);
     savePrefs();
   }
+
+  /* ================= fumaça fina pressionada pelo grave =================
+     Um único THREE.Points (1 draw call) com textura procedural de
+     baforada suave e blending NORMAL em cinza médio: mistura em
+     direção ao cinza, nunca soma luz (sem flash prata) nem escurece
+     p/ preto. Física no CPU com arrays pré-alocados (zero alocação
+     por quadro): cada partícula pertence a um sub da grade e sente
+     o campo de pressão do cone — pancada empurra p/ fora ao longo
+     do eixo (a fumaça de cima sobe) e radialmente nas laterais (a
+     do lado se afasta), a retração puxa de leve de volta, grave
+     contínuo mantém fluxo e turbulência, sem música ela só deriva
+     e dissipa. Contagem adaptativa por nº de subs e pelo degrau de
+     desempenho (perfTier): o custo cai antes de travar. */
+  var SMOKE_MAX = 420;
+  var smokePos = new Float32Array(SMOKE_MAX * 3);
+  var smokeVel = new Float32Array(SMOKE_MAX * 3);
+  var smokeSizeAttr = new Float32Array(SMOKE_MAX);
+  var smokeAlphaAttr = new Float32Array(SMOKE_MAX);
+  var smokeSeedAttr = new Float32Array(SMOKE_MAX);
+  var smokeAge = new Float32Array(SMOKE_MAX);
+  var smokeLife = new Float32Array(SMOKE_MAX);
+  var smokeBaseSize = new Float32Array(SMOKE_MAX);
+  var smokeSubIdx = new Uint16Array(SMOKE_MAX);
+  var smokePressure = 0;      // envelope da pressão do cone (0..1)
+  var smokeTime = 0;
+  var smokeActive = 0;
+  var smokeMeanUp = 0, smokeMeanOut = 0, smokeMeanSpeed = 0;
+  var smokeRngState = 22222;
+  function smokeRand() {       // LCG próprio: respawn sem Math.random quente
+    smokeRngState = (smokeRngState * 1664525 + 1013904223) >>> 0;
+    return smokeRngState / 4294967296;
+  }
+  function smokeTexture() {
+    var c = document.createElement("canvas");
+    c.width = c.height = 128;
+    var g = c.getContext("2d");
+    /* baforada irregular: vários lóbulos radiais deslocados, alfa
+       caindo até zero na borda — sem contorno de círculo */
+    var blobs = [[64, 64, 58, 0.55], [44, 52, 34, 0.4], [84, 50, 30, 0.38],
+                 [52, 84, 32, 0.36], [82, 82, 28, 0.34], [64, 40, 26, 0.3]];
+    for (var i = 0; i < blobs.length; i++) {
+      var b = blobs[i];
+      var grad = g.createRadialGradient(b[0], b[1], 0, b[0], b[1], b[2]);
+      grad.addColorStop(0, "rgba(255,255,255," + b[3] + ")");
+      grad.addColorStop(0.55, "rgba(255,255,255," + (b[3] * 0.45) + ")");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+  var smokeGeo = new THREE.BufferGeometry();
+  smokeGeo.setAttribute("position",
+    new THREE.BufferAttribute(smokePos, 3).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("aSize",
+    new THREE.BufferAttribute(smokeSizeAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("aAlpha",
+    new THREE.BufferAttribute(smokeAlphaAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("aSeed",
+    new THREE.BufferAttribute(smokeSeedAttr, 1));
+  var smokeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTex: { value: smokeTexture() },
+      uScale: { value: 1000 },
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(0x8a8f99) }
+    },
+    vertexShader:
+      "attribute float aSize;\nattribute float aAlpha;\nattribute float aSeed;\n" +
+      "uniform float uScale;\nuniform float uTime;\n" +
+      "varying float vAlpha;\nvarying float vRot;\n" +
+      "void main(){\n" +
+      "  vAlpha = aAlpha;\n" +
+      "  float spin = 0.04 + fract(aSeed * 7.13) * 0.10;\n" +
+      "  vRot = aSeed * 6.2831 + uTime * spin * (fract(aSeed * 3.7) > 0.5 ? 1.0 : -1.0);\n" +
+      "  vec4 mv = modelViewMatrix * vec4(position, 1.0);\n" +
+      "  gl_PointSize = clamp(aSize * uScale / max(0.1, -mv.z), 1.0, 300.0);\n" +
+      "  gl_Position = projectionMatrix * mv;\n" +
+      "}",
+    fragmentShader:
+      "uniform sampler2D uTex;\nuniform vec3 uColor;\n" +
+      "varying float vAlpha;\nvarying float vRot;\n" +
+      "void main(){\n" +
+      "  vec2 uv = gl_PointCoord - 0.5;\n" +
+      "  float cs = cos(vRot), sn = sin(vRot);\n" +
+      "  uv = mat2(cs, -sn, sn, cs) * uv + 0.5;\n" +
+      "  float a = texture2D(uTex, uv).a * vAlpha;\n" +
+      "  if (a < 0.003) discard;\n" +
+      "  gl_FragColor = vec4(uColor, a);\n" +
+      "}",
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.NormalBlending
+  });
+  var smokePoints = new THREE.Points(smokeGeo, smokeMat);
+  smokePoints.frustumCulled = false;
+  smokePoints.renderOrder = 4;   // depois dos fantasmas do borrão
+  smokePoints.visible = false;
+  scene.add(smokePoints);
+
+  function smokeTargetCount() {
+    if (!smokeOn || smokeAmount <= 0) return 0;
+    var base = subCount > 12 ? 140 : subCount > 4 ? 190
+      : subCount > 1 ? 250 : 210;
+    var tierScale = [1, 0.78, 0.55, 0.38][perfTier] || 1;
+    return Math.min(SMOKE_MAX,
+      Math.round(base * tierScale * Math.min(1.25, smokeAmount)));
+  }
+  /* nasce em volta do sub dono: disco acima do cone + anel lateral,
+     já com idade escalonada p/ não pipocar tudo junto */
+  function smokeRespawn(i, stagger) {
+    var si = Math.min(subs.length - 1, smokeSubIdx[i]);
+    var e = subs[si];
+    var trot = e.inner.rotation.x;
+    var ax = 0, ay = Math.cos(trot), az = Math.sin(trot);   // eixo do cone
+    var ang = smokeRand() * Math.PI * 2;
+    var side = smokeRand() < 0.42;
+    var rad = side ? 1.75 + smokeRand() * 1.05
+                   : Math.sqrt(smokeRand()) * 1.85;
+    var h = side ? -0.55 + smokeRand() * 1.35
+                 : 0.25 + smokeRand() * 1.55;
+    var ca = Math.cos(ang) * rad, sa = Math.sin(ang) * rad;
+    /* base ortonormal: U=(1,0,0), V=(0,sin,-cos) p/ eixo (0,cos,sin) */
+    var px = e.wrap.position.x + ca;
+    var py = e.wrap.position.y + ay * h + Math.sin(trot) * sa;
+    var pz = e.wrap.position.z + az * h - Math.cos(trot) * sa;
+    var j = i * 3;
+    smokePos[j] = px; smokePos[j + 1] = py; smokePos[j + 2] = pz;
+    smokeVel[j] = (smokeRand() - 0.5) * 0.05;
+    smokeVel[j + 1] = 0.03 + smokeRand() * 0.05;
+    smokeVel[j + 2] = (smokeRand() - 0.5) * 0.05;
+    smokeLife[i] = 3.2 + smokeRand() * 3.4;
+    smokeAge[i] = stagger ? smokeRand() * smokeLife[i] : 0;
+    smokeBaseSize[i] = 0.34 + smokeRand() * 0.42;
+    smokeSeedAttr[i] = smokeRand();
+  }
+  for (var smInit = 0; smInit < SMOKE_MAX; smInit++) {
+    smokeSubIdx[smInit] = 0;
+    smokeRespawn(smInit, true);
+  }
+  smokeGeo.attributes.aSeed.needsUpdate = true;
+
+  function updateSmoke(dt) {
+    var target = smokeTargetCount();
+    smokeActive = target;
+    if (!target) { smokePoints.visible = false; return; }
+    smokePoints.visible = true;
+    smokeTime += dt;
+    /* pressão do cone: velocidade de saída da excursão + corpo do
+       grave; ataque rápido, queda lenta (a baforada continua depois
+       da pancada, como ar de verdade) */
+    var coneVel = v + tremorV;
+    var pushTarget = clamp01(Math.max(0, coneVel) * 0.42 +
+      driveLevel * 0.62 + bassLevel * 0.30);
+    var tau = pushTarget > smokePressure ? 0.045 : 0.34;
+    smokePressure += (pushTarget - smokePressure) *
+      (1 - Math.exp(-dt / tau));
+    var suck = clamp01(Math.max(0, -coneVel) * 0.30);  // retração puxa
+    var drag = Math.exp(-dt * 1.25);
+    var sumUp = 0, sumOut = 0, sumSpeed = 0, counted = 0;
+    for (var i = 0; i < SMOKE_MAX; i++) {
+      if (i >= target) { smokeAlphaAttr[i] = 0; continue; }
+      /* dono pela grade atual (round-robin estável) */
+      var wantSub = subs.length > 1 ? (i % subs.length) : 0;
+      if (smokeSubIdx[i] !== wantSub) {
+        smokeSubIdx[i] = wantSub;
+        smokeRespawn(i, true);
+      }
+      smokeAge[i] += dt;
+      if (smokeAge[i] >= smokeLife[i]) smokeRespawn(i, false);
+      var e = subs[smokeSubIdx[i]];
+      var trot = e.inner.rotation.x;
+      var ay = Math.cos(trot), az = Math.sin(trot);
+      var j = i * 3;
+      var rx = smokePos[j] - e.wrap.position.x;
+      var ry = smokePos[j + 1] - e.wrap.position.y;
+      var rz = smokePos[j + 2] - e.wrap.position.z;
+      var h = ry * ay + rz * az;                    // altura no eixo
+      var qx = rx, qy = ry - ay * h, qz = rz - az * h;  // vetor radial
+      var d = Math.sqrt(qx * qx + qy * qy + qz * qz) || 0.0001;
+      /* alcance da pressão: forte sobre o cone, morre com a distância */
+      var fall = Math.exp(-Math.max(0, d - 1.1) * 0.85) *
+                 Math.exp(-Math.max(0, h - 1.2) * 0.55) *
+                 (h < -1.1 ? 0.25 : 1);
+      var axial = (smokePressure * 2.6 - suck * 0.8) * fall;
+      var radial = (smokePressure * 1.9 - suck * 0.45) * fall *
+                   Math.min(1, d / 1.4);
+      var vx = smokeVel[j], vy = smokeVel[j + 1], vz = smokeVel[j + 2];
+      vx += (qx / d * radial) * dt;
+      vy += (ay * axial + qy / d * radial) * dt;
+      vz += (az * axial + qz / d * radial) * dt;
+      /* turbulência/redemoinho leve + flutuação: sem música a
+         fumaça deriva e sobe devagar, nunca fica congelada */
+      var seed = smokeSeedAttr[i] * 39.7;
+      var turb = 0.05 + smokePressure * 0.30;
+      vx += Math.sin(smokeTime * 0.7 + seed + smokePos[j + 1] * 1.3) * turb * dt;
+      vy += (0.055 + Math.cos(smokeTime * 0.55 + seed * 1.7) * turb * 0.45) * dt;
+      vz += Math.cos(smokeTime * 0.62 + seed * 2.3 + smokePos[j] * 1.1) * turb * dt;
+      vx *= drag; vy *= drag; vz *= drag;
+      smokeVel[j] = vx; smokeVel[j + 1] = vy; smokeVel[j + 2] = vz;
+      smokePos[j] += vx * dt;
+      smokePos[j + 1] += vy * dt;
+      smokePos[j + 2] += vz * dt;
+      if (d > 5.2 || h > 5.5) smokeAge[i] = smokeLife[i];  // longe: recicla
+      var lifeT = smokeAge[i] / smokeLife[i];
+      var env = Math.pow(Math.sin(Math.PI * Math.min(1, lifeT)), 0.75);
+      /* fina: alfa baixo sempre; intensidade escala sem virar nuvem */
+      smokeAlphaAttr[i] = env * 0.17 * Math.min(1.5, smokeAmount);
+      smokeSizeAttr[i] = smokeBaseSize[i] * (0.72 + lifeT * 0.95);
+      sumUp += vy * ay + vz * az;
+      sumOut += (vx * qx + vy * qy + vz * qz) / d;
+      sumSpeed += Math.sqrt(vx * vx + vy * vy + vz * vz);
+      counted++;
+    }
+    if (counted) {
+      smokeMeanUp = sumUp / counted;
+      smokeMeanOut = sumOut / counted;
+      smokeMeanSpeed = sumSpeed / counted;
+    }
+    smokeGeo.setDrawRange(0, target);
+    smokeGeo.attributes.position.needsUpdate = true;
+    smokeGeo.attributes.aSize.needsUpdate = true;
+    smokeGeo.attributes.aAlpha.needsUpdate = true;
+    smokeMat.uniforms.uTime.value = smokeTime;
+    var bufH = renderer.domElement.height || window.innerHeight;
+    smokeMat.uniforms.uScale.value =
+      bufH / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  }
+
   function updateVariantUI() {
     var btns = document.querySelectorAll(".variant-btn");
     for (var i = 0; i < btns.length; i++) {
@@ -3976,6 +4228,30 @@
   blurSlider.addEventListener("input", applyBlur);
   blurSlider.value = Math.round(blurSetting * 100);
   applyBlur();
+
+  var smokeToggle = document.getElementById("smokeToggle");
+  var smokeWord = document.getElementById("smokeWord");
+  var smokeSlider = document.getElementById("smokeAmount");
+  var smokeVal = document.getElementById("smokeVal");
+  function applySmokeUI() {
+    smokeToggle.setAttribute("aria-pressed", smokeOn ? "true" : "false");
+    smokeWord.textContent = smokeOn ? "Ligada" : "Desligada";
+    smokeVal.textContent = Math.round(smokeAmount * 100) + "%";
+    if (!smokeOn) smokePoints.visible = false;
+    lastRenderedX = null;
+  }
+  smokeToggle.addEventListener("click", function () {
+    smokeOn = !smokeOn;
+    applySmokeUI();
+    savePrefs();
+  });
+  smokeSlider.addEventListener("input", function () {
+    smokeAmount = parseInt(smokeSlider.value, 10) / 100;
+    applySmokeUI();
+    savePrefs();
+  });
+  smokeSlider.value = Math.round(smokeAmount * 100);
+  applySmokeUI();
 
   /* ================= rádio Pioneer + análise de graves ================= */
   var audioEl = document.getElementById("audioEl");
@@ -5605,7 +5881,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.6";
+  var APP_VERSION = "2026.12.19.7";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -7699,6 +7975,17 @@
       return n;
     },
     get blurSetting() { return blurSetting; },
+    get smoke() {
+      return { on: smokeOn, amount: smokeAmount, active: smokeActive,
+        pressure: smokePressure, meanUp: smokeMeanUp,
+        meanOut: smokeMeanOut, meanSpeed: smokeMeanSpeed,
+        visible: smokePoints.visible };
+    },
+    setSmoke: function (on, amount) {
+      if (typeof on === "boolean") smokeOn = on;
+      if (typeof amount === "number") smokeAmount = amount;
+      applySmokeUI(); savePrefs();
+    },
     get qualityScale() { return qualityScale; },
     get perfTier() { return perfTier; },
     get frameEma() { return frameEma; },
@@ -7932,6 +8219,14 @@
       advancePhysics(dt);
       updateNameTremble();
       updateMotionBlur(dt);
+      /* em repouso (sem grave) a fumaça deriva devagar: atualiza em
+         quadros alternados com dt dobrado e o quadro pulado nem
+         renderiza — custo pela metade parado, cheio no grave */
+      var smokeIdle = smokePressure < 0.04 && bassLevel < 0.02 &&
+        Math.abs(v) < 0.02;
+      if (!smokeIdle || (deformFrame & 1) === 0) {
+        updateSmoke(smokeIdle ? dt * 2 : dt);
+      }
 
       /* cone/calota transladam e a borda (geometria compartilhada) deforma
          uma vez pra grade inteira, rolando, com a externa colada no aro.
@@ -7996,6 +8291,7 @@
         Math.abs(v) > 0.001 || Math.abs(tremorV) > 0.01 ||
         blurAmount > 0.01 || ghostOpacity[GHOST_LEVELS >> 1] > 0.003 ||
         shakeAmp > 0 || musicPlaying || recording ||
+        (smokeActive > 0 && (!smokeIdle || (deformFrame & 1) === 0)) ||
         nameGhostMaterial.opacity !== lastNameGhostOpacity ||
         dragging || layoutDelta > 0.002 ||
         Math.abs(targetDist - camDist) > 0.01 ||
