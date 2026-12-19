@@ -24,7 +24,11 @@ Arraste o dedo para a **esquerda sobre o rádio** (na faixa preta, fora dos bot�
 
 ## Fumaça de sub queimando
 
-Na engrenagem, **Fumaça** liga/desliga (com slider de intensidade) a fumaça como nos vídeos reais: ela não sai da frente do cone — escapa pelas janelas da cesta, pelo vão da bobina e ao redor do ímã, em filetes de vários pontos ao mesmo tempo. Núcleo denso branco perto da origem e véus finos cinza-azulados subindo em "S". A emissão pulsa com a fase do cone: recolhendo, expele a coluna espessa; avançando, sobram fios finos; a nuvem sobe por convecção e dissipa, com brilho laranja discreto da bobina quente tingindo a base. Parado, a fumaça densa desce/escorre devagar. Sistema de partículas adaptativo (cai a contagem se o fps cair), salvo no aparelho junto das outras predefinições.
+Na engrenagem, **Fumaça** liga/desliga (com slider de intensidade) a fumaça como nos vídeos reais: ela não sai da frente do cone — escapa pelas janelas da cesta, pelo vão da bobina e ao redor do ímã, em filetes de vários pontos ao mesmo tempo. Núcleo denso branco perto da origem e véus finos cinza-azulados subindo em "S". A emissão pulsa com a fase do cone: recolhendo, expele a coluna espessa; avançando, sobram fios finos; a nuvem sobe por convecção e dissipa, com brilho laranja discreto da bobina quente tingindo a base. Parado, a fumaça densa desce/escorre devagar. Salvo no aparelho junto das outras predefinições.
+
+Tecnicamente é um módulo independente na cena/loop existentes (sem segunda cena/renderer): sprites billboard instanciados (`InstancedBufferGeometry`, 1 draw call + 1 do brilho) com textura procedural de fumaça gerada em canvas — ruído fractal (FBM com domain warp) erodindo a silhueta, 4 variantes, sombreamento interno — alongados na direção do movimento, com rotação lenta, expansão e dissipação por idade, turbulência em escalas e vento configurável. Qualidade adaptável em três níveis (**Alto/Médio/Baixo**) seguindo o desempenho medido: cai a contagem de partículas se o fps cair, sem travar.
+
+Parâmetros do módulo (`SMOKE_CONFIG` no `index.html`, ajustáveis em runtime sem reconstruir via `__sub.setSmokeConfig({...})` no console): `densidade`, `opacidade`, `emissao`, `subida`, `turbulencia`, `ventoX`/`ventoZ`, `tamanho`, `vida`, `dissipacao`, `area`, `corVeu`, `corNucleo`. Na engrenagem ficam o toggle e a intensidade, que é o que faz sentido ajustar no uso.
 
 ## Atualização forçada
 

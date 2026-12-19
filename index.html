@@ -3670,15 +3670,16 @@
      dissipando, com névoa residual acima; parado, a fumaça densa
      desce/escorre devagar. Brilho laranja discreto dentro das
      janelas (bobina incandescente) tinge só a base.
-     Renderização em FITAS contínuas por filete (não pontos
-     redondos: bolinha sobreposta não lê como fio), 3 camadas
-     por fio (núcleo denso + corpo + véu largo e fraco,
-     levemente deslocadas) p/ dar volume e borda irregular de
-     fumaça real em vez de risco sólido. Otimizado: 2 draw
-     calls (fitas + brilho), arrays pré-alocados, zero
-     alocação por quadro, contagem adaptativa. */
-  var SMOKE_STRANDS = 72;
-  var SMOKE_PER = 16;                       // partículas por filete
+     Renderização em SPRITES billboard com textura procedural de
+     fumaça (fbm erodido, 4 variantes): fita contínua lia como
+     rabisco e ponto redondo como bolinha — a silhueta irregular
+     do ruído, alongada na direção do movimento e sobreposta ao
+     longo dos filetes, lê como fio de fumaça volumétrico.
+     Otimizado: 2 draw calls (sprites instanciados + brilho),
+     arrays pré-alocados, zero alocação por quadro, contagem
+     adaptativa. */
+  var SMOKE_STRANDS = 40;
+  var SMOKE_PER = 14;                       // partículas por filete
   var SMOKE_MAX = SMOKE_STRANDS * SMOKE_PER;
   var smokePos = new Float32Array(SMOKE_MAX * 3);
   var smokeVel = new Float32Array(SMOKE_MAX * 3);
@@ -3699,6 +3700,22 @@
   var strandRad = new Float32Array(SMOKE_STRANDS);
   var strandH = new Float32Array(SMOKE_STRANDS);
   var strandPhase = new Float32Array(SMOKE_STRANDS);
+  /* CONFIGURAÇÃO DO MÓDULO DE FUMAÇA (editável sem reconstruir):
+     densidade/opacidade = alfa das baforadas; emissao = taxa de
+     nascimento; subida = flutuabilidade/convecção; turbulencia =
+     redemoinho + tremida; vento = deriva lateral (x,z); tamanho =
+     diâmetro das nuvens; vida = tempo de vida; dissipacao = quão
+     cedo o véu some; area = espalhamento dos emissores; cores do
+     véu (cinza-azulado) e do núcleo (branco). Qualidade segue o
+     perfTier existente: Alto (0) / Médio (1) / Baixo (2-3), que
+     reduz a contagem de partículas sem tocar no resto da cena.
+     Ajustável em runtime via __sub.setSmokeConfig({...}). */
+  var SMOKE_CONFIG = {
+    densidade: 1.0, opacidade: 1.0, emissao: 1.0, subida: 1.0,
+    turbulencia: 1.0, ventoX: 0.0, ventoZ: 0.0, tamanho: 1.0,
+    vida: 1.0, dissipacao: 1.0, area: 1.0,
+    corVeu: [0.55, 0.63, 0.72], corNucleo: [0.97, 0.98, 0.99]
+  };
   var smokePressure = 0;      // compat: intensidade da emissão (0..1)
   var smokeSuck = 0;          // compat: recolhimento do cone (0..1)
   var smokeEmit = 0.14;       // emissão agora (pulsa com a fase)
@@ -3718,7 +3735,7 @@
   }
   for (var stInit = 0; stInit < SMOKE_STRANDS; stInit++) {
     /* metade nas janelas da cesta, resto no vão da bobina e do ímã */
-    strandType[stInit] = stInit < 36 ? 0 : stInit < 56 ? 1 : 2;
+    strandType[stInit] = stInit < 20 ? 0 : stInit < 32 ? 1 : 2;
     if (strandType[stInit] === 0) {
       /* janelas entre os 8 raios (raios a cada 45° + 22,5°):
          centros das janelas nos múltiplos de 45°, com jitter */
@@ -3744,180 +3761,188 @@
     var c = document.createElement("canvas");
     c.width = c.height = 128;
     var g = c.getContext("2d");
-    /* baforada irregular: núcleo denso e bordas dissolvendo em
-       lóbulos assimétricos — sobrepostas ao longo do fio fundem
-       numa coluna contínua sem contorno de anel */
-    var blobs = [[64, 64, 54, 0.98], [44, 52, 36, 0.72], [86, 50, 31, 0.64],
-                 [50, 86, 34, 0.62], [84, 84, 29, 0.56], [64, 38, 27, 0.52],
-                 [36, 72, 24, 0.45], [94, 70, 22, 0.42]];
-    for (var i = 0; i < blobs.length; i++) {
-      var b = blobs[i];
-      var grad = g.createRadialGradient(b[0], b[1], 0, b[0], b[1], b[2]);
-      grad.addColorStop(0, "rgba(255,255,255," + b[3] + ")");
-      grad.addColorStop(0.45, "rgba(255,255,255," + (b[3] * 0.55) + ")");
-      grad.addColorStop(1, "rgba(255,255,255,0)");
-      g.fillStyle = grad;
-      g.fillRect(0, 0, 128, 128);
-    }
+    var grad = g.createRadialGradient(64, 64, 0, 64, 64, 62);
+    grad.addColorStop(0, "rgba(255,255,255,0.95)");
+    grad.addColorStop(0.45, "rgba(255,255,255,0.42)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
     var tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
   var smokeTexShared = smokeTexture();
-  /* textura de ruído ALONGADA p/ as fitas: estrias horizontais
-     irregulares que quebram a fita sólida em filamento de fumaça.
-     Repete na horizontal (direção do fio) sem emenda visível. */
-  function smokeStreakTexture() {
-    var c = document.createElement("canvas");
-    c.width = 256; c.height = 128;
+  /* ATLAS DE FUMAÇA DE VERDADE (4 variantes 2x2): ruído fractal
+     (fbm de value-noise com domain warp) erodindo a silhueta —
+     sem contorno circular nem de fita. O alfa guarda a densidade
+     (centro denso, bordas dissolvendo em lóbulos irregulares com
+     buracos) e o RGB guarda o sombreamento interno (variação de
+     luz dentro da baforada). Gerado uma vez em canvas. */
+  function smokeAtlasTexture() {
+    var S = 192, c = document.createElement("canvas");
+    c.width = c.height = S * 2;
     var g = c.getContext("2d");
-    g.fillStyle = "rgb(0,0,0)";
-    g.fillRect(0, 0, 256, 128);
-    g.globalCompositeOperation = "lighter";
-    for (var i = 0; i < 340; i++) {
-      var x = Math.random() * 256;
-      var y = 14 + Math.random() * 100;
-      var len = 26 + Math.random() * 110;      // alongado no fio
-      var thick = 2.5 + Math.random() * 14;
-      var a = 0.03 + Math.random() * 0.23;
-      for (var rep = -1; rep <= 1; rep++) {
-        var grad = g.createRadialGradient(
-          x + rep * 256, y, 0, x + rep * 256, y, len / 2);
-        grad.addColorStop(0, "rgba(255,255,255," + a + ")");
-        grad.addColorStop(1, "rgba(255,255,255,0)");
-        g.save();
-        g.translate(x + rep * 256, y);
-        g.scale(1, thick / len);
-        g.translate(-(x + rep * 256), -y);
-        g.fillStyle = grad;
-        g.beginPath();
-        g.arc(x + rep * 256, y, len / 2, 0, Math.PI * 2);
-        g.fill();
-        g.restore();
+    var img = g.createImageData(S * 2, S * 2);
+    var data = img.data;
+    function hash(ix, iy, seed) {
+      var h = (ix * 374761393 + iy * 668265263 + seed * 974634211) | 0;
+      h = (h ^ (h >> 13)) | 0;
+      h = Math.imul(h, 1274126177);
+      return ((h ^ (h >> 16)) >>> 0) / 4294967295;
+    }
+    function vnoise(x, y, seed) {
+      var ix = Math.floor(x), iy = Math.floor(y);
+      var fx = x - ix, fy = y - iy;
+      var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      var a = hash(ix, iy, seed), b = hash(ix + 1, iy, seed);
+      var cc = hash(ix, iy + 1, seed), d = hash(ix + 1, iy + 1, seed);
+      return a + (b - a) * ux + (cc - a) * uy + (a - b - cc + d) * ux * uy;
+    }
+    function fbm(x, y, seed) {
+      var sum = 0, amp = 0.52, tot = 0;
+      for (var o = 0; o < 5; o++) {
+        sum += amp * vnoise(x, y, seed + o * 17);
+        tot += amp;
+        x = x * 2.03 + 11.7; y = y * 2.03 + 7.3;
+        amp *= 0.55;
+      }
+      return sum / tot;
+    }
+    function sstep(a, b, t) {
+      var u = Math.min(1, Math.max(0, (t - a) / (b - a)));
+      return u * u * (3 - 2 * u);
+    }
+    for (var variant = 0; variant < 4; variant++) {
+      var ox = (variant % 2) * S, oy = ((variant / 2) | 0) * S;
+      var seed = 101 + variant * 733;
+      for (var py = 0; py < S; py++) {
+        for (var px = 0; px < S; px++) {
+          var u = px / (S - 1) * 2 - 1, v = py / (S - 1) * 2 - 1;
+          var r = Math.sqrt(u * u + v * v);
+          /* domain warp: torce o campo p/ lóbulos orgânicos */
+          var wx = fbm(u * 1.6 + 5.2, v * 1.6 + 1.3, seed + 41) - 0.5;
+          var wy = fbm(u * 1.6 + 9.1, v * 1.6 + 4.7, seed + 87) - 0.5;
+          var field = fbm((u + wx * 0.85) * 2.6 + 3.1,
+                          (v + wy * 0.85) * 2.6 + 8.4, seed);
+          var detail = fbm(u * 6.5 + 13.7, v * 6.5 + 2.9, seed + 59);
+          /* silhueta erodida: o raio efetivo oscila com o fbm, então
+             a borda vira recorte irregular, nunca um círculo */
+          var rr = r + (field - 0.52) * 1.30 + (detail - 0.5) * 0.30;
+          var dens = sstep(1.02, 0.18, rr);
+          dens = Math.pow(dens, 2.0);
+          /* buracos internos onde o detalhe cai (fumaça vazada) */
+          dens *= 0.18 + 0.82 * sstep(0.34, 0.72, detail);
+          dens *= 0.72 + 0.28 * field;
+          /* sombreamento: miolo mais claro, variação interna do fbm,
+             leve luz vindo de cima */
+          var shade = 0.55 + 0.55 * field + 0.22 * (detail - 0.5) -
+            0.16 * v - 0.20 * r;
+          shade = Math.min(1.15, Math.max(0.30, shade));
+          var idx = ((oy + py) * S * 2 + ox + px) * 4;
+          var sv = Math.round(255 * Math.min(1, shade));
+          data[idx] = sv;
+          data[idx + 1] = Math.round(sv * 0.985);
+          data[idx + 2] = Math.round(Math.min(255, sv * 1.03));
+          data[idx + 3] = Math.round(255 * Math.min(1, dens));
+        }
       }
     }
+    g.putImageData(img, 0, 0);
     var tex = new THREE.CanvasTexture(c);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
     return tex;
   }
-  var smokeStreakTex = smokeStreakTexture();
-  /* FITAS por filete: cada fio vira uma faixa contínua (ribbon
-     billboard) seguindo o caminho das suas partículas ordenadas
-     por idade, subdividida com Catmull-Rom p/ curvar suave.
-     Largura fina na origem, abrindo e dissipando na ponta; alfa
-     cai nas bordas e ao longo do fio; ruído alongado na direção
-     do fio p/ não ler como fita sólida nem como bolinhas.
-     Geometria pré-alocada, atualizada por quadro sem alocação. */
-  var SMOKE_SUB = 2;                        // subdivisões por trecho
-  var SMOKE_NODES = (SMOKE_PER - 1) * SMOKE_SUB + 1;
-  var SMOKE_LAYERS = 3;                     // núcleo + corpo + véu
-  var SMOKE_VERTS = SMOKE_STRANDS * SMOKE_LAYERS * SMOKE_NODES * 2;
-  var ribPos = new Float32Array(SMOKE_VERTS * 3);
-  var ribTan = new Float32Array(SMOKE_VERTS * 3);
-  var ribSide = new Float32Array(SMOKE_VERTS);
-  var ribAlpha = new Float32Array(SMOKE_VERTS);
-  var ribCore = new Float32Array(SMOKE_VERTS);
-  var ribHeat = new Float32Array(SMOKE_VERTS);
-  var ribAlong = new Float32Array(SMOKE_VERTS);
-  var ribWidth = new Float32Array(SMOKE_VERTS);
-  var ribSeed = new Float32Array(SMOKE_VERTS);
-  var ribLayer = new Float32Array(SMOKE_VERTS);
-  for (var rv = 0; rv < SMOKE_VERTS; rv++) {
-    ribSide[rv] = (rv % 2) ? 1 : -1;
-    ribLayer[rv] = ((rv / (SMOKE_NODES * 2)) | 0) % SMOKE_LAYERS;
-  }
-  var ribIndex = new Uint32Array(
-    SMOKE_STRANDS * SMOKE_LAYERS * (SMOKE_NODES - 1) * 6);
-  for (var rs = 0, ri = 0; rs < SMOKE_STRANDS * SMOKE_LAYERS; rs++) {
-    var base = rs * SMOKE_NODES * 2;
-    for (var rn = 0; rn < SMOKE_NODES - 1; rn++) {
-      var a0 = base + rn * 2;
-      ribIndex[ri++] = a0; ribIndex[ri++] = a0 + 1; ribIndex[ri++] = a0 + 2;
-      ribIndex[ri++] = a0 + 1; ribIndex[ri++] = a0 + 3; ribIndex[ri++] = a0 + 2;
-    }
-  }
-  var smokeGeo = new THREE.BufferGeometry();
-  smokeGeo.setAttribute("position",
-    new THREE.BufferAttribute(ribPos, 3).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aTangent",
-    new THREE.BufferAttribute(ribTan, 3).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aSide",
-    new THREE.BufferAttribute(ribSide, 1));
-  smokeGeo.setAttribute("aAlpha",
-    new THREE.BufferAttribute(ribAlpha, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aCore",
-    new THREE.BufferAttribute(ribCore, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aHeat",
-    new THREE.BufferAttribute(ribHeat, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aAlong",
-    new THREE.BufferAttribute(ribAlong, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aWidth",
-    new THREE.BufferAttribute(ribWidth, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aSeed",
-    new THREE.BufferAttribute(ribSeed, 1).setUsage(THREE.DynamicDrawUsage));
-  smokeGeo.setAttribute("aLayer",
-    new THREE.BufferAttribute(ribLayer, 1));
-  smokeGeo.setIndex(new THREE.BufferAttribute(ribIndex, 1));
+  var smokeAtlasTex = smokeAtlasTexture();
+  /* SPRITES billboard instanciados (1 draw call): cada partícula é
+     uma baforada da textura fbm, alongada na direção do movimento
+     na tela, com rotação lenta própria, crescendo e dissipando por
+     idade. Muitas sobrepostas ao longo dos filetes = fio de fumaça
+     volumétrico. Sem fita (rabisco) e sem ponto redondo (bolinha):
+     a silhueta vem da erosão do ruído. Atributos reusam os arrays
+     da física; zero alocação por quadro. */
+  var smokeGeo = new THREE.InstancedBufferGeometry();
+  smokeGeo.setAttribute("position", new THREE.BufferAttribute(
+    new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
+  smokeGeo.setAttribute("uv", new THREE.BufferAttribute(
+    new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
+  smokeGeo.setIndex([0, 1, 2, 0, 2, 3]);
+  smokeGeo.instanceCount = SMOKE_MAX;
+  smokeGeo.setAttribute("iPos", new THREE.InstancedBufferAttribute(
+    smokePos, 3).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iVel", new THREE.InstancedBufferAttribute(
+    smokeVel, 3).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iSize", new THREE.InstancedBufferAttribute(
+    smokeSizeAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iAlpha", new THREE.InstancedBufferAttribute(
+    smokeAlphaAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iCore", new THREE.InstancedBufferAttribute(
+    smokeCoreAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iHeat", new THREE.InstancedBufferAttribute(
+    smokeHeatAttr, 1).setUsage(THREE.DynamicDrawUsage));
+  smokeGeo.setAttribute("iSeed", new THREE.InstancedBufferAttribute(
+    smokeSeedAttr, 1).setUsage(THREE.DynamicDrawUsage));
   var smokeMat = new THREE.ShaderMaterial({
     uniforms: {
-      uTex: { value: smokeStreakTex },
-      uTime: { value: 0 }
+      uTex: { value: smokeAtlasTex },
+      uTime: { value: 0 },
+      uVeilColor: { value: new THREE.Vector3(
+        SMOKE_CONFIG.corVeu[0], SMOKE_CONFIG.corVeu[1], SMOKE_CONFIG.corVeu[2]) },
+      uCoreColor: { value: new THREE.Vector3(
+        SMOKE_CONFIG.corNucleo[0], SMOKE_CONFIG.corNucleo[1],
+        SMOKE_CONFIG.corNucleo[2]) }
     },
     vertexShader:
-      "attribute vec3 aTangent;\nattribute float aSide;\n" +
-      "attribute float aAlpha;\nattribute float aCore;\n" +
-      "attribute float aHeat;\nattribute float aAlong;\n" +
-      "attribute float aWidth;\nattribute float aSeed;\n" +
-      "attribute float aLayer;\n" +
-      "varying float vAlpha;\nvarying float vCore;\n" +
-      "varying float vHeat;\nvarying float vSide;\n" +
-      "varying float vAlong;\nvarying float vSeed;\n" +
-      "varying float vLayer;\n" +
+      "attribute vec3 iPos;\nattribute vec3 iVel;\n" +
+      "attribute float iSize;\nattribute float iAlpha;\n" +
+      "attribute float iCore;\nattribute float iHeat;\n" +
+      "attribute float iSeed;\nuniform float uTime;\n" +
+      "varying vec2 vUv;\nvarying float vAlpha;\n" +
+      "varying float vCore;\nvarying float vHeat;\n" +
       "void main(){\n" +
-      /* 3 camadas por fio: nucleo denso e estreito, corpo medio
-         deslocado p/ um lado, veu largo e fraco p/ o outro —
-         juntas dao volume e borda irregular, nao um risco */
-      "  float wMul = aLayer < 0.5 ? 0.82 : aLayer < 1.5 ? 1.5 : 2.35;\n" +
-      "  float aMul = aLayer < 0.5 ? 1.0 : aLayer < 1.5 ? 0.52 : 0.26;\n" +
-      "  float off = aLayer < 0.5 ? 0.0 : aLayer < 1.5 ? 0.20 : -0.16;\n" +
-      "  vAlpha = aAlpha * aMul; vCore = aCore; vHeat = aHeat;\n" +
-      "  vSide = aSide; vAlong = aAlong; vSeed = aSeed;\n" +
-      "  vLayer = aLayer;\n" +
-      "  vec4 mv = modelViewMatrix * vec4(position, 1.0);\n" +
-      "  vec3 tv = normalMatrix * aTangent;\n" +
-      "  vec2 perp = vec2(-tv.y, tv.x);\n" +
-      "  float pl = length(perp);\n" +
-      "  perp = pl > 0.001 ? perp / pl : vec2(1.0, 0.0);\n" +
-      "  mv.xy += perp * ((aSide * 0.5 + off) * aWidth * wMul);\n" +
+      "  vAlpha = iAlpha; vCore = iCore; vHeat = iHeat;\n" +
+      /* variante do atlas pela semente (4 baforadas diferentes) */
+      "  float variant = floor(iSeed * 3.999);\n" +
+      "  vec2 cell = vec2(mod(variant, 2.0), floor(variant / 2.0));\n" +
+      "  vUv = (cell + 0.02 + uv * 0.96) * 0.5;\n" +
+      "  vec4 mv = modelViewMatrix * vec4(iPos, 1.0);\n" +
+      /* direção do movimento na tela: a baforada alonga nela;
+         devagar, vale a rotação lenta própria da partícula */
+      "  vec3 vv = normalMatrix * iVel;\n" +
+      "  float speed = length(vv.xy);\n" +
+      "  float rot = iSeed * 39.7 + uTime * (0.05 + iSeed * 0.09) *\n" +
+      "    (iSeed > 0.5 ? 1.0 : -1.0);\n" +
+      "  vec2 dir = speed > 0.03 ? vv.xy / speed\n" +
+      "    : vec2(cos(rot), sin(rot));\n" +
+      /* balanço lento em volta da direção (não gira como roda) */
+      "  float wob = sin(uTime * (0.25 + iSeed * 0.35) + iSeed * 61.0) *\n" +
+      "    0.38 * clamp(1.2 - speed, 0.25, 1.0);\n" +
+      "  float cw = cos(wob), sw = sin(wob);\n" +
+      "  dir = vec2(dir.x * cw - dir.y * sw, dir.x * sw + dir.y * cw);\n" +
+      "  vec2 perp = vec2(-dir.y, dir.x);\n" +
+      "  float stretch = 1.0 + clamp(speed * 0.55, 0.0, 0.85);\n" +
+      "  vec2 corner = dir * (position.x * iSize * stretch) +\n" +
+      "    perp * (position.y * iSize * (2.0 - stretch) * 0.92);\n" +
+      "  mv.xy += corner * step(0.001, iAlpha);\n" +
       "  gl_Position = projectionMatrix * mv;\n" +
       "}",
     fragmentShader:
-      "uniform sampler2D uTex;\nuniform float uTime;\n" +
-      "varying float vAlpha;\nvarying float vCore;\n" +
-      "varying float vHeat;\nvarying float vSide;\n" +
-      "varying float vAlong;\nvarying float vSeed;\n" +
-      "varying float vLayer;\n" +
+      "uniform sampler2D uTex;\n" +
+      "uniform vec3 uVeilColor;\nuniform vec3 uCoreColor;\n" +
+      "varying vec2 vUv;\nvarying float vAlpha;\n" +
+      "varying float vCore;\nvarying float vHeat;\n" +
       "void main(){\n" +
-      /* perfil gaussiano macio: nucleo denso, bordas desvanecendo
-         como fumaca, zerando na borda da fita sem contorno duro */
-      "  float g = exp(-2.6 * vSide * vSide);\n" +
-      "  float edge = max(0.0, (g - 0.0743) / 0.9257);\n" +
-      /* ruido alongado em duas escalas, deslocado por camada:
-         densidade varia ao longo e atraves do fio, quebrando a
-         solidez do risco em filamento de fumaca */
-      "  float lo = vLayer * 0.37;\n" +
-      "  float n1 = texture2D(uTex, vec2(vAlong * 0.85 + vSeed * 7.31" +
-      " + lo - uTime * 0.012, vSide * 0.5 + 0.5)).r;\n" +
-      "  float n2 = texture2D(uTex, vec2(vAlong * 2.3 - vSeed * 3.97" +
-      " - lo * 1.7 - uTime * 0.02, 0.5 - vSide * 0.42)).r;\n" +
-      "  float dens = pow(clamp(n1 * 0.72 + n2 * 0.62, 0.0, 1.25), 1.25);\n" +
-      "  float a = vAlpha * edge * (0.10 + 1.55 * dens);\n" +
+      "  vec4 tex = texture2D(uTex, vUv);\n" +
+      "  float a = vAlpha * tex.a;\n" +
       "  if (a < 0.003) discard;\n" +
-      /* véu cinza-azulado -> núcleo branco -> base tingida de laranja */
-      "  vec3 col = mix(vec3(0.56, 0.64, 0.72), vec3(0.96, 0.97, 0.98), vCore);\n" +
-      "  col = mix(col, vec3(1.0, 0.42, 0.12), clamp(vHeat, 0.0, 0.65));\n" +
+      /* véu cinza-azulado -> núcleo branco; sombreamento interno
+         da textura (miolo claro, bordas escuras/translúcidas);
+         base jovem tingida pelo laranja da bobina */
+      "  vec3 col = mix(uVeilColor, uCoreColor, vCore);\n" +
+      "  col *= 0.42 + 0.78 * tex.r;\n" +
+      "  col = mix(col, vec3(1.0, 0.42, 0.12), clamp(vHeat, 0.0, 0.60));\n" +
       "  gl_FragColor = vec4(col, a);\n" +
       "}",
     transparent: true,
@@ -3926,129 +3951,41 @@
     side: THREE.DoubleSide,
     blending: THREE.NormalBlending
   });
-  var smokeRibbon = new THREE.Mesh(smokeGeo, smokeMat);
-  smokeRibbon.frustumCulled = false;
-  smokeRibbon.renderOrder = 4;
-  smokeRibbon.visible = false;
-  scene.add(smokeRibbon);
-  /* ordem temporária das partículas de um filete (por idade) */
-  var smokeOrder = new Int16Array(SMOKE_PER);
-  var smokeNodePos = new Float32Array(SMOKE_NODES * 3);
-  function catmull(p0, p1, p2, p3, t) {
-    var t2 = t * t, t3 = t2 * t;
-    return 0.5 * ((2 * p1) + (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
-  }
-  /* monta as fitas a partir das partículas vivas de cada filete,
-     ordenadas da mais jovem (origem) à mais velha (ponta) */
-  function buildSmokeRibbons(target) {
-    for (var s = 0; s < SMOKE_STRANDS; s++) {
-      var count = 0;
-      for (var slot = 0; slot < SMOKE_PER; slot++) {
-        var idx = slot * SMOKE_STRANDS + s;
-        if (idx >= target || smokeAlphaAttr[idx] <= 0.002) continue;
-        var ins = count++;
-        while (ins > 0 &&
-               smokeAge[smokeOrder[ins - 1]] > smokeAge[idx]) {
-          smokeOrder[ins] = smokeOrder[ins - 1];
-          ins--;
-        }
-        smokeOrder[ins] = idx;
-      }
-      var vBase = s * SMOKE_LAYERS * SMOKE_NODES * 2;
-      if (count < 2) {
-        for (var z = 0; z < SMOKE_LAYERS * SMOKE_NODES * 2; z++)
-          ribAlpha[vBase + z] = 0;
-        continue;
-      }
-      for (var r = 0; r < SMOKE_NODES; r++) {
-        var ft = (r / (SMOKE_NODES - 1)) * (count - 1);
-        var k = Math.min(count - 2, Math.floor(ft));
-        var fr = ft - k;
-        var i0 = smokeOrder[Math.max(0, k - 1)];
-        var i1 = smokeOrder[k];
-        var i2 = smokeOrder[k + 1];
-        var i3 = smokeOrder[Math.min(count - 1, k + 2)];
-        var px = catmull(smokePos[i0 * 3], smokePos[i1 * 3],
-                         smokePos[i2 * 3], smokePos[i3 * 3], fr);
-        var py = catmull(smokePos[i0 * 3 + 1], smokePos[i1 * 3 + 1],
-                         smokePos[i2 * 3 + 1], smokePos[i3 * 3 + 1], fr);
-        var pz = catmull(smokePos[i0 * 3 + 2], smokePos[i1 * 3 + 2],
-                         smokePos[i2 * 3 + 2], smokePos[i3 * 3 + 2], fr);
-        smokeNodePos[r * 3] = px;
-        smokeNodePos[r * 3 + 1] = py;
-        smokeNodePos[r * 3 + 2] = pz;
-        var alpha = smokeAlphaAttr[i1] +
-          (smokeAlphaAttr[i2] - smokeAlphaAttr[i1]) * fr;
-        /* trecho longo demais (pausa de emissão): o meio do trecho
-           apaga em vez de virar um risco reto ligando dois puffs */
-        if (fr > 0.01 && fr < 0.99) {
-          var dx = smokePos[i2 * 3] - smokePos[i1 * 3];
-          var dy = smokePos[i2 * 3 + 1] - smokePos[i1 * 3 + 1];
-          var dz = smokePos[i2 * 3 + 2] - smokePos[i1 * 3 + 2];
-          var gap = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          var ageGap = smokeAge[i2] - smokeAge[i1];
-          var cut = Math.min(
-            Math.max(0, 1.25 - gap), Math.max(0, 1.15 - ageGap));
-          alpha *= Math.min(1, cut * 2.2);
-        }
-        /* extremidades com presenca: origem e ponta mais opacas,
-           meio mais leve — sem ponta cortada (largura e perfil
-           macio dissolvem o fim do fio) */
-        var uNode = r / (SMOKE_NODES - 1);
-        var endBoost = Math.pow(Math.abs(uNode - 0.5) * 2, 2.2);
-        alpha *= 0.80 + 0.62 * endBoost;
-        if (r === 0) alpha *= 0.78;          // nasce sem corte seco
-        var core = smokeCoreAttr[i1] +
-          (smokeCoreAttr[i2] - smokeCoreAttr[i1]) * fr;
-        var heat = smokeHeatAttr[i1] +
-          (smokeHeatAttr[i2] - smokeHeatAttr[i1]) * fr;
-        var width = smokeSizeAttr[i1] +
-          (smokeSizeAttr[i2] - smokeSizeAttr[i1]) * fr;
-        var along = (smokeAge[i1] +
-          (smokeAge[i2] - smokeAge[i1]) * fr) * 0.55;
-        for (var lay = 0; lay < SMOKE_LAYERS; lay++) {
-          var lBase = vBase + lay * SMOKE_NODES * 2 + r * 2;
-          for (var side = 0; side < 2; side++) {
-            var v = lBase + side;
-            ribPos[v * 3] = px; ribPos[v * 3 + 1] = py;
-            ribPos[v * 3 + 2] = pz;
-            ribAlpha[v] = alpha;
-            ribCore[v] = core;
-            ribHeat[v] = heat;
-            ribWidth[v] = width;
-            ribAlong[v] = along;
-            ribSeed[v] = strandPhase[s] / 6.2831;
-          }
-        }
-      }
-      /* tangente por diferença central entre nós vizinhos */
-      for (var r2 = 0; r2 < SMOKE_NODES; r2++) {
-        var ra = Math.max(0, r2 - 1), rb = Math.min(SMOKE_NODES - 1, r2 + 1);
-        var tx = smokeNodePos[rb * 3] - smokeNodePos[ra * 3];
-        var ty = smokeNodePos[rb * 3 + 1] - smokeNodePos[ra * 3 + 1];
-        var tz = smokeNodePos[rb * 3 + 2] - smokeNodePos[ra * 3 + 2];
-        var tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
-        if (tl < 0.0001) { tx = 0; ty = 1; tz = 0; tl = 1; }
-        for (var lay2 = 0; lay2 < SMOKE_LAYERS; lay2++) {
-          for (var sd = 0; sd < 2; sd++) {
-            var vv = vBase + lay2 * SMOKE_NODES * 2 + r2 * 2 + sd;
-            ribTan[vv * 3] = tx / tl;
-            ribTan[vv * 3 + 1] = ty / tl;
-            ribTan[vv * 3 + 2] = tz / tl;
-          }
-        }
-      }
+  var smokeSprites = new THREE.Mesh(smokeGeo, smokeMat);
+  smokeSprites.frustumCulled = false;
+  smokeSprites.renderOrder = 4;
+  smokeSprites.visible = false;
+  scene.add(smokeSprites);
+  /* módulo independente na cena/loop existentes: config em runtime
+     e destroy limpo (remove sprites/brilho e libera GPU) */
+  function setSmokeConfig(cfg) {
+    if (!cfg) return SMOKE_CONFIG;
+    for (var k in cfg) {
+      if (Object.prototype.hasOwnProperty.call(SMOKE_CONFIG, k))
+        SMOKE_CONFIG[k] = cfg[k];
     }
-    smokeGeo.attributes.position.needsUpdate = true;
-    smokeGeo.attributes.aTangent.needsUpdate = true;
-    smokeGeo.attributes.aAlpha.needsUpdate = true;
-    smokeGeo.attributes.aCore.needsUpdate = true;
-    smokeGeo.attributes.aHeat.needsUpdate = true;
-    smokeGeo.attributes.aAlong.needsUpdate = true;
-    smokeGeo.attributes.aWidth.needsUpdate = true;
-    smokeGeo.attributes.aSeed.needsUpdate = true;
+    smokeMat.uniforms.uVeilColor.value.set(
+      SMOKE_CONFIG.corVeu[0], SMOKE_CONFIG.corVeu[1], SMOKE_CONFIG.corVeu[2]);
+    smokeMat.uniforms.uCoreColor.value.set(
+      SMOKE_CONFIG.corNucleo[0], SMOKE_CONFIG.corNucleo[1],
+      SMOKE_CONFIG.corNucleo[2]);
+    lastRenderedX = null;
+    return SMOKE_CONFIG;
+  }
+  function destroySmoke() {
+    scene.remove(smokeSprites);
+    scene.remove(glowPoints);
+    smokeGeo.dispose(); smokeMat.dispose(); smokeAtlasTex.dispose();
+    glowGeo.dispose(); glowMat.dispose(); smokeTexShared.dispose();
+  }
+  function updateSmokeSprites() {
+    smokeGeo.attributes.iPos.needsUpdate = true;
+    smokeGeo.attributes.iVel.needsUpdate = true;
+    smokeGeo.attributes.iSize.needsUpdate = true;
+    smokeGeo.attributes.iAlpha.needsUpdate = true;
+    smokeGeo.attributes.iCore.needsUpdate = true;
+    smokeGeo.attributes.iHeat.needsUpdate = true;
+    smokeGeo.attributes.iSeed.needsUpdate = true;
   }
 
   /* brilho laranja dentro das janelas: bobina incandescente.
@@ -4092,11 +4029,11 @@
 
   function smokeTargetCount() {
     if (!smokeOn || smokeAmount <= 0) return 0;
-    var base = subCount > 12 ? 416 : subCount > 4 ? 576
-      : subCount > 1 ? 768 : 896;
+    var base = subCount > 12 ? 224 : subCount > 4 ? 336
+      : subCount > 1 ? 448 : 560;
     var tierScale = [1, 0.78, 0.55, 0.38][perfTier] || 1;
-    /* intensidade mexe em alfa/largura da fita; cortar partículas
-       por intensidade quebraria os fios em trechos curtos */
+    /* intensidade mexe em alfa/tamanho do sprite; cortar
+       partículas por intensidade quebraria os filetes */
     var strands = Math.round(base * tierScale / SMOKE_PER);
     return Math.max(SMOKE_PER,
       Math.min(SMOKE_MAX, strands * SMOKE_PER));
@@ -4122,8 +4059,8 @@
     var si = Math.min(subs.length - 1, smokeSubIdx[i]);
     var e = subs[si];
     var type = strandType[strand];
-    var ang = strandAng[strand] + (smokeRand() - 0.5) * 0.07;
-    var rad = strandRad[strand] * (0.94 + smokeRand() * 0.12);
+    var ang = strandAng[strand] + (smokeRand() - 0.5) * 0.07 * SMOKE_CONFIG.area;
+    var rad = strandRad[strand] * (0.94 + smokeRand() * 0.12 * SMOKE_CONFIG.area);
     var h = strandH[strand] + (smokeRand() - 0.5) * 0.07;
     smokeEmitterPos(e, ang, rad, h, smokeTmp);
     var px = smokeTmp[0], py = smokeTmp[1], pz = smokeTmp[2];
@@ -4142,7 +4079,7 @@
     smokeVel[j] = rdx * out0 + (smokeRand() - 0.5) * 0.03;
     smokeVel[j + 1] = rdy * out0 + ay * ax0 + (smokeRand() - 0.5) * 0.03;
     smokeVel[j + 2] = rdz * out0 + az * ax0 + (smokeRand() - 0.5) * 0.03;
-    smokeLife[i] = 3.4 + smokeRand() * 2.4;
+    smokeLife[i] = (3.4 + smokeRand() * 2.4) * SMOKE_CONFIG.vida;
     smokeAge[i] = stagger ? (slot / SMOKE_PER) * smokeLife[i] : 0;
     if (stagger && smokeAge[i] > 0) {
       var t = smokeAge[i];
@@ -4165,11 +4102,11 @@
     var target = smokeTargetCount();
     smokeActive = target;
     if (!target) {
-      smokeRibbon.visible = false;
+      smokeSprites.visible = false;
       glowPoints.visible = false;
       return;
     }
-    smokeRibbon.visible = true;
+    smokeSprites.visible = true;
     glowPoints.visible = true;
     smokeTime += dt;
     /* fase do cone: x positivo = cone p/ fora. RECOLHENDO (v<0) a
@@ -4200,7 +4137,7 @@
     var drag = Math.exp(-dt * 0.78);
     /* taxa de nascimento: no recolhimento os filetes repõem rápido
        (coluna espessa); no avanço quase param (só fios finos) */
-    var birthRate = 2.0 + 30 * smokeEmit * smokeEmit;
+    var birthRate = (2.0 + 30 * smokeEmit * smokeEmit) * SMOKE_CONFIG.emissao;
     var sumUp = 0, sumOut = 0, sumSpeed = 0, counted = 0;
     var aUp = 0, aVy = 0, aN = 0, bSp = 0, bOut = 0, bVy = 0, bN = 0;
     var yAlpha = 0, yN = 0;
@@ -4252,7 +4189,7 @@
       /* convecção vs escorrimento: bobina quente faz subir cada vez
          mais rápido conforme envelhece; parado/frio, a fumaça densa
          desce e escorre devagar */
-      var buoy = (smokeHeat * 0.78 - 0.13) *
+      var buoy = (smokeHeat * 0.78 * SMOKE_CONFIG.subida - 0.13) *
         (0.35 + 0.65 * Math.min(1, age / 1.6));
       vy += buoy * dt;
       /* contornando o ímã: perto e embaixo, empurra p/ fora */
@@ -4266,7 +4203,8 @@
          filete, crescendo com a idade (véu se desfazendo) */
       var ph = strandPhase[strand];
       var swirl = Math.sin(age * 2.1 + ph) *
-        (0.10 + 0.30 * smokeHeat) * Math.min(1, age / 1.2);
+        (0.10 + 0.30 * smokeHeat) * Math.min(1, age / 1.2) *
+        SMOKE_CONFIG.turbulencia;
       var tx = -qz / d, tz = qx / d;
       vx += (tx * swirl +
              Math.sin(smokeTime * 0.8 + ph + age * 2.4) * 0.05) * dt;
@@ -4274,10 +4212,14 @@
              Math.cos(smokeTime * 0.7 + ph * 1.7 + age * 2.1) * 0.05) * dt;
       vy += Math.sin(age * 2.8 + ph) * 0.045 * dt;
       /* tremida fina proporcional ao grave sustentado */
-      var jit = tremble * 0.7 * young;
+      var jit = tremble * 0.7 * young * SMOKE_CONFIG.turbulencia;
       vx += Math.sin(smokeTime * 31 + ph * 7 + i) * jit * 0.35 * dt;
       vy += Math.cos(smokeTime * 27 + ph * 5 + i * 1.3) * jit * 0.30 * dt;
       vz += Math.cos(smokeTime * 29 + ph * 9 + i * 0.7) * jit * 0.35 * dt;
+      /* vento: deriva lateral crescente com a idade (gás livre) */
+      var windK = Math.min(1, age / 2.0) * dt;
+      vx += SMOKE_CONFIG.ventoX * windK;
+      vz += SMOKE_CONFIG.ventoZ * windK;
       vx *= drag; vy *= drag; vz *= drag;
       smokeVel[j] = vx; smokeVel[j + 1] = vy; smokeVel[j + 2] = vz;
       smokePos[j] += vx * dt;
@@ -4288,21 +4230,25 @@
       /* duas camadas: núcleo denso branco perto da origem (jovem e
          nascido forte) + véu fino cinza-azulado que cresce e some */
       var core = smokeBirth[i] * Math.exp(-age * 1.2);
+      var fadeStart = Math.min(0.85, 0.42 / SMOKE_CONFIG.dissipacao);
       var veil = Math.min(1, age / 0.35) *
-        Math.pow(1 - Math.max(0, lifeT - 0.42) / 0.58, 0.75);
-      /* alfa da FITA: uma superficie so (sem empilhar bolinhas),
-         nucleo denso na origem e veu fino na ponta */
-      var alpha = (core * 0.55 + veil * 0.21) *
-        Math.min(1.5, smokeAmount);
-      smokeAlphaAttr[i] = Math.min(0.58, alpha);
+        Math.pow(1 - Math.max(0, lifeT - fadeStart) / (1 - fadeStart), 0.75);
+      /* alfa por sprite: baixo, porque dezenas de baforadas se
+         sobrepõem ao longo do filete — o acúmulo faz o núcleo
+         denso na origem e o véu fino na ponta */
+      var alpha = (core * 0.50 + veil * 0.17 * (0.55 + 0.45 * smokeHeat)) *
+        Math.min(1.5, smokeAmount) *
+        SMOKE_CONFIG.densidade * SMOKE_CONFIG.opacidade;
+      smokeAlphaAttr[i] = Math.min(0.50, alpha);
       smokeCoreAttr[i] = clamp01(core * 1.2);
       /* laranja só na base jovem e com a bobina quente */
       smokeHeatAttr[i] = clamp01(core * smokeHeat * 0.6);
-      /* largura do fio: grosso, com corpo ja na origem, abrindo
-         mais ao dissipar (as camadas do shader dao o volume) */
-      smokeSizeAttr[i] = (0.13 + Math.pow(lifeT, 0.75) * 0.62) *
-        (0.72 + smokeBaseSize[i] * 1.1) *
-        (0.65 + 0.35 * Math.min(1.5, smokeAmount));
+      /* diâmetro da baforada: nasce com corpo, cresce ao subir e
+         dissipar (a textura fbm dá a silhueta irregular) */
+      smokeSizeAttr[i] = (0.55 + Math.pow(lifeT, 0.72) * 1.12) *
+        (0.78 + smokeBaseSize[i] * 0.62) *
+        (0.72 + 0.28 * Math.min(1.5, smokeAmount)) *
+        SMOKE_CONFIG.tamanho;
       if (age < 0.5) { yAlpha += smokeAlphaAttr[i]; yN++; }
       var upAxis = vy * ay + vz * az;
       var outAxis = (vx * qx + vy * qy + vz * qz) / d;
@@ -4328,7 +4274,7 @@
       smokeBelowVy = bVy / bN;
     }
     smokeYoungAlpha = yN ? yAlpha / yN : 0;
-    buildSmokeRibbons(target);
+    updateSmokeSprites();
     /* brilho da bobina nos emissores, pulsando com calor + emissão */
     for (var gi = 0; gi < SMOKE_STRANDS; gi++) {
       var ge = subs[subs.length > 1 ? (gi % subs.length) : 0];
@@ -4704,7 +4650,7 @@
     smokeToggle.setAttribute("aria-pressed", smokeOn ? "true" : "false");
     smokeWord.textContent = smokeOn ? "Ligada" : "Desligada";
     smokeVal.textContent = Math.round(smokeAmount * 100) + "%";
-    if (!smokeOn) { smokeRibbon.visible = false; glowPoints.visible = false; }
+    if (!smokeOn) { smokeSprites.visible = false; glowPoints.visible = false; }
     lastRenderedX = null;
   }
   smokeToggle.addEventListener("click", function () {
@@ -6348,7 +6294,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.12";
+  var APP_VERSION = "2026.12.19.13";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
@@ -8452,8 +8398,11 @@
         aboveUp: smokeAboveUp, aboveVy: smokeAboveVy,
         belowSpeed: smokeBelowSpeed, belowOut: smokeBelowOut,
         belowVy: smokeBelowVy, strands: SMOKE_STRANDS,
-        visible: smokeRibbon.visible, glowVisible: glowPoints.visible };
+        visible: smokeSprites.visible, glowVisible: glowPoints.visible,
+        quality: perfTier === 0 ? "alto" : perfTier === 1 ? "medio" : "baixo",
+        config: SMOKE_CONFIG };
     },
+    setSmokeConfig: setSmokeConfig,
     setSmoke: function (on, amount) {
       if (typeof on === "boolean") smokeOn = on;
       if (typeof amount === "number") smokeAmount = amount;
