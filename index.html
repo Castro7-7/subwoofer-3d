@@ -4272,6 +4272,16 @@
   function failStream() {
     if (!streamStation) return;
     var dead = streamStation;
+    if (isOffline()) {
+      unloadStream();
+      streamFailCount = 0;
+      streamSeeking = false;
+      stationPaused = true;
+      setPlayingUI(false);
+      toast(band, "SEM INTERNET", "RÁDIO PRECISA DE REDE");
+      refreshDisplay();
+      return;
+    }
     streamFailCount++;
     unloadStream();
     if (streamFailCount >= FM_STATIONS.length) {
@@ -4294,6 +4304,11 @@
      presets. Se a escolhida estiver sem sinal, failStream segue p/
      próxima com aviso no LCD (busca com timeout curto). */
   function seekNextStation() {
+    if (isOffline()) {
+      toast("BAND", "SEM INTERNET", "RÁDIO PRECISA DE REDE");
+      refreshDisplay();
+      return;
+    }
     var cur = currentStation();
     var idx = cur ? FM_STATIONS.indexOf(cur) : -1;
     if (idx < 0) {
@@ -4540,6 +4555,17 @@
   function sourceLabel() {
     return source === "TUNER" ? band : source === "BT" ? "BLUETOOTH" : source;
   }
+  /* sem rede de verdade: no APK a ponte sabe se a internet está
+     validada (linha sem dados conta como offline); no navegador
+     vale o navigator.onLine. Playlist online e rádios FM usam
+     isso pra avisar SEM INTERNET em vez de tentar faixa por faixa. */
+  function isOffline() {
+    try {
+      if (window.SubwooferApp && window.SubwooferApp.isOnline)
+        return !window.SubwooferApp.isOnline();
+    } catch (e) {}
+    return navigator.onLine === false;
+  }
   function refreshFx() {
     var fx = {
       eq: eqPreset !== "FLAT", loud: loudness !== "OFF",
@@ -4576,7 +4602,8 @@
       el.lcdTrk.textContent = "";
       setTitle(source === "OFF" ? "DESLIGADO · ESCOLHA SRC, BAND OU PLAYLIST"
         : source === "APP" ? "APP · PERMITIR MÚSICAS DO APARELHO"
-        : source === "PLAYLIST" ? "PLAYLIST · TOQUE PLAY"
+        : source === "PLAYLIST" ? (isOffline()
+          ? "PLAYLIST · SEM INTERNET" : "PLAYLIST · TOQUE PLAY")
         : source === "USB" ? "NO DEVICE · TOQUE USB P/ ESCOLHER A MÚSICA"
         : source === "BT" ? "BLUETOOTH · ESCOLHA A MÚSICA NO USB"
         : "AUX · TOQUE AUX P/ ESCOLHER A MÚSICA");
@@ -4629,6 +4656,13 @@
   /* ---------- playlist / transporte ---------- */
   function loadTrack(i, autoplay) {
     if (!playlist.length) return;
+    if (source === "PLAYLIST" && isOffline()) {
+      hasTrack = false;
+      setPlayingUI(false);
+      toast("PLAYLIST", "SEM INTERNET", "USE A FONTE APP OU USB");
+      refreshDisplay();
+      return;
+    }
     trackIndex = ((i % playlist.length) + playlist.length) % playlist.length;
     if (source === "PLAYLIST") autoIndex = trackIndex;
     else if (source === "APP") appIndex = trackIndex;
@@ -4671,6 +4705,15 @@
     if ((source !== "PLAYLIST" && source !== "APP") ||
         !playlist.length) return;
     var dead = playlist[trackIndex];
+    if (source === "PLAYLIST" && isOffline()) {
+      autoFailCount = 0;
+      if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
+      audioEl.pause();
+      setPlayingUI(false);
+      toast("PLAYLIST", "SEM INTERNET", "USE A FONTE APP OU USB");
+      refreshDisplay();
+      return;
+    }
     autoFailCount++;
     if (autoLoadTimer) { clearTimeout(autoLoadTimer); autoLoadTimer = 0; }
     if (autoFailCount >= playlist.length) {
@@ -4893,6 +4936,7 @@
         : currentStation() ? currentStation().name
         : freqFM.toFixed(1) + " MHz")
       : source === "OFF" ? "SILENCIADO"
+      : source === "PLAYLIST" && isOffline() ? "SEM INTERNET"
       : hasTrack && playlist[trackIndex] ? playlist[trackIndex].name : "NO DEVICE");
   }
   function powerOff() {
@@ -5405,7 +5449,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.3";
+  var APP_VERSION = "2026.12.19.4";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {

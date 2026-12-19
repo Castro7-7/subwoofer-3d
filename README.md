@@ -25,9 +25,13 @@ O app confere `version.json` ao abrir, a cada 5 minutos e ao voltar pra tela. Se
 Para forçar uma atualização numa publicação nova, subir os três juntos para a mesma versão nova:
 
 1. `APP_VERSION` no `index.html`
-2. o cache do `sw.js` (ex.: `subwoofer-3d-v17`)
+2. o cache do `sw.js` (ex.: `subwoofer-3d-v18`)
 3. `version` e `required` no `version.json`
 
 Quem estiver numa versão anterior cai na tela de atualização e só volta depois de atualizar.
 
 Na engrenagem de ajustes há um **teste de frequência** (20/30/40/50/60/80/100 Hz) para conferir a excursão por Hz: grave baixo excursiona fundo e lento, grave alto excursiona menos e mais rápido.
+
+## APK offline
+
+O APK de teste embute uma cópia do site: sem internet ele abre pela cópia embutida (mesma origem, então predefinições e a fonte APP com as músicas do aparelho funcionam igual) e a trava de atualização não bloqueia. Com internet, carrega o site do Pages e a atualização forçada vale normalmente. Playlist online e rádios FM precisam de rede; sem rede o LCD avisa **SEM INTERNET** em vez de tentar faixa por faixa.
