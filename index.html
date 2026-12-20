@@ -3678,8 +3678,8 @@
      Otimizado: 2 draw calls (sprites instanciados + brilho),
      arrays pré-alocados, zero alocação por quadro, contagem
      adaptativa. */
-  var SMOKE_STRANDS = 40;
-  var SMOKE_PER = 14;                       // partículas por filete
+  var SMOKE_STRANDS = 48;
+  var SMOKE_PER = 16;                       // partículas por filete
   var SMOKE_MAX = SMOKE_STRANDS * SMOKE_PER;
   var smokePos = new Float32Array(SMOKE_MAX * 3);
   var smokeVel = new Float32Array(SMOKE_MAX * 3);
@@ -3711,9 +3711,9 @@
      reduz a contagem de partículas sem tocar no resto da cena.
      Ajustável em runtime via __sub.setSmokeConfig({...}). */
   var SMOKE_CONFIG = {
-    densidade: 1.0, opacidade: 1.0, emissao: 1.0, subida: 1.0,
-    turbulencia: 1.0, ventoX: 0.0, ventoZ: 0.0, tamanho: 1.0,
-    vida: 1.0, dissipacao: 1.0, area: 1.0,
+    densidade: 1.55, opacidade: 1.22, emissao: 1.55, subida: 1.12,
+    turbulencia: 1.0, ventoX: 0.0, ventoZ: 0.0, tamanho: 1.30,
+    vida: 1.18, dissipacao: 0.82, area: 1.0,
     corVeu: [0.55, 0.63, 0.72], corNucleo: [0.97, 0.98, 0.99]
   };
   var smokePressure = 0;      // compat: intensidade da emissão (0..1)
@@ -3735,7 +3735,7 @@
   }
   for (var stInit = 0; stInit < SMOKE_STRANDS; stInit++) {
     /* metade nas janelas da cesta, resto no vão da bobina e do ímã */
-    strandType[stInit] = stInit < 20 ? 0 : stInit < 32 ? 1 : 2;
+    strandType[stInit] = stInit < 24 ? 0 : stInit < 38 ? 1 : 2;
     if (strandType[stInit] === 0) {
       /* janelas entre os 8 raios (raios a cada 45° + 22,5°):
          centros das janelas nos múltiplos de 45°, com jitter */
@@ -3829,9 +3829,9 @@
              a borda vira recorte irregular, nunca um círculo */
           var rr = r + (field - 0.52) * 1.30 + (detail - 0.5) * 0.30;
           var dens = sstep(1.02, 0.18, rr);
-          dens = Math.pow(dens, 2.0);
+          dens = Math.pow(dens, 1.5);
           /* buracos internos onde o detalhe cai (fumaça vazada) */
-          dens *= 0.18 + 0.82 * sstep(0.34, 0.72, detail);
+          dens *= 0.30 + 0.70 * sstep(0.34, 0.72, detail);
           dens *= 0.72 + 0.28 * field;
           /* sombreamento: miolo mais claro, variação interna do fbm,
              leve luz vindo de cima */
@@ -4029,8 +4029,8 @@
 
   function smokeTargetCount() {
     if (!smokeOn || smokeAmount <= 0) return 0;
-    var base = subCount > 12 ? 224 : subCount > 4 ? 336
-      : subCount > 1 ? 448 : 560;
+    var base = subCount > 12 ? 288 : subCount > 4 ? 432
+      : subCount > 1 ? 576 : 768;
     var tierScale = [1, 0.78, 0.55, 0.38][perfTier] || 1;
     /* intensidade mexe em alfa/tamanho do sprite; cortar
        partículas por intensidade quebraria os filetes */
@@ -4236,16 +4236,16 @@
       /* alfa por sprite: baixo, porque dezenas de baforadas se
          sobrepõem ao longo do filete — o acúmulo faz o núcleo
          denso na origem e o véu fino na ponta */
-      var alpha = (core * 0.50 + veil * 0.17 * (0.55 + 0.45 * smokeHeat)) *
+      var alpha = (core * 0.46 + veil * 0.20 * (0.62 + 0.38 * smokeHeat)) *
         Math.min(1.5, smokeAmount) *
         SMOKE_CONFIG.densidade * SMOKE_CONFIG.opacidade;
-      smokeAlphaAttr[i] = Math.min(0.50, alpha);
+      smokeAlphaAttr[i] = Math.min(0.74, alpha);
       smokeCoreAttr[i] = clamp01(core * 1.2);
       /* laranja só na base jovem e com a bobina quente */
       smokeHeatAttr[i] = clamp01(core * smokeHeat * 0.6);
       /* diâmetro da baforada: nasce com corpo, cresce ao subir e
          dissipar (a textura fbm dá a silhueta irregular) */
-      smokeSizeAttr[i] = (0.55 + Math.pow(lifeT, 0.72) * 1.12) *
+      smokeSizeAttr[i] = (0.62 + Math.pow(lifeT, 0.72) * 1.22) *
         (0.78 + smokeBaseSize[i] * 0.62) *
         (0.72 + 0.28 * Math.min(1.5, smokeAmount)) *
         SMOKE_CONFIG.tamanho;
@@ -4285,9 +4285,9 @@
       glowPos[gi * 3 + 2] = smokeTmp[2];
       var flick = 0.72 + 0.28 *
         Math.sin(smokeTime * 17 + strandPhase[gi] * 5);
-      glowAlphaAttr[gi] = (0.012 + 0.16 * smokeHeat * smokeEmit) *
+      glowAlphaAttr[gi] = (0.016 + 0.22 * smokeHeat * smokeEmit) *
         Math.min(1.5, smokeAmount) * flick;
-      glowSizeAttr[gi] = 0.40 + 0.30 * smokeHeat;
+      glowSizeAttr[gi] = 0.44 + 0.34 * smokeHeat;
     }
     glowGeo.attributes.position.needsUpdate = true;
     glowGeo.attributes.aSize.needsUpdate = true;
@@ -6294,7 +6294,7 @@
      NÃO bloqueia: usa a versão atual. Pra forçar atualização numa
      publicação nova: subir APP_VERSION aqui, o cache do sw.js e
      o "required" do version.json pra mesma versão nova. */
-  var APP_VERSION = "2026.12.19.13";
+  var APP_VERSION = "2026.12.20.1";
   var updateBlocked = false;
   function versionParts(v) {
     return String(v || "0").split(".").map(function (n) {
